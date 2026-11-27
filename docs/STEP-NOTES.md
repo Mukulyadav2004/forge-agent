@@ -208,3 +208,5 @@
 - Why: judges will run the project themselves; the old quick start stopped at an empty window and never covered Tasks B and C.
 - README trimmed by about 40%: tasks and troubleshooting fold into collapsible sections, feature list cut to five lines, agent-definition notes merged into How it works.
 - Why: the long version buried the quick start; a judge should see setup at a glance and expand the task steps only when needed.
+- Review changes no longer keeps finished proposals forever: a new request or a new chat clears applied, rejected and undone ones; pending ones and the Undo history stay.
+- Why: the panel showed an earlier chat's rejected edit in every later chat until the model was changed.

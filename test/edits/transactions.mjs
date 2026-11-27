@@ -404,6 +404,23 @@ test('save on approve: each approved edit is its own guarded batch, other reads 
   await assert.rejects(service.undoRequest(), /Nothing saved in this request/u);
 });
 
+test('a new request clears finished proposals from Review changes, keeps open ones, and Undo still works', async () => {
+  const { backend, service } = setup();
+  service.beginRequest();
+  const applied = await stage({ service, path: 'a.txt', text: 'applied a\n' });
+  await service.apply(applied);
+  const rejected = await stage({ service, path: 'b.txt', text: 'rejected b\n' });
+  await service.reject(rejected);
+  const open = await stage({ service, path: 'c.txt', text: 'open c\n' });
+  service.beginRequest();
+  assert.deepEqual(service.state.proposals.map(proposal => proposal.id), [open], 'Only the still-pending proposal stays.');
+  assert.equal(service.state.canUndo, true);
+  await service.undo();
+  assert.equal(backend.get('a.txt').text, 'old a\n', 'Undo restores the applied file after its proposal left the list.');
+  service.clearResolved();
+  assert.deepEqual(service.state.proposals.map(proposal => proposal.id), [open]);
+});
+
 // Matcher tests from the team's opencode port (src/edits/match.ts, MIT; see THIRD_PARTY_NOTICES.md).
 test('old_text matching tries exact, then typographic variants, then trailing whitespace', async () => {
   const { replaceMatched } = await import('../../out/edits/EditService.js');

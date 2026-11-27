@@ -359,6 +359,7 @@ ${selectedText}`;
     this.bindChat(chat);
     // A new chat starts without the review history of earlier chats (the single-chat New Task always cleared it).
     this.reviewFeedback.clear();
+    this.actions.edits.clearResolved();
     this.publish();
   }
   refreshReview(): void { this.publish(); }

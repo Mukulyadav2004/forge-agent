@@ -131,7 +131,15 @@ export class EditService {
     await this.closePreviews(ids);
   }
   /** A new user request starts a new group for Undo this request. */
-  beginRequest(): void { this.requestBatches = new Set(); }
+  beginRequest(): void { this.requestBatches = new Set(); this.clearResolved(); }
+  /** Finished proposals (applied, rejected, undone) leave Review changes; open ones stay. Undo works from history, not this list. */
+  clearResolved(): void {
+    let removed = 0;
+    for (const [id, proposal] of this.proposals) {
+      if (proposal.view.status !== 'pending' && proposal.view.status !== 'conflict') { this.proposals.delete(id); removed++; }
+    }
+    if (removed) this.changed(this.history.length ? 'Earlier changes stay saved; Undo last apply restores the most recent one.' : 'Proposed changes stay in memory until you apply them.');
+  }
   private requestSaved(): string[] {
     return [...new Set(this.history.filter(batch => this.requestBatches.has(batch.id)).flatMap(batch => batch.before.map(file => file.path)))];
   }
