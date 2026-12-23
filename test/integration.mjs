@@ -8,6 +8,7 @@ import { buildProjectContext, buildProjectOverview, isArchitectureRequest, OVERV
 import { describeApproval, StreamedToolCalls } from '../out/agent/approvalText.js';
 import './sidebar/feedback.mjs';
 import './observability/events.mjs';
+import './recovery/tracker.mjs';
 
 test('architecture context is bounded and includes implementations across directories', async () => {
   assert.equal(isArchitectureRequest('now make an arctecture mao out of it'), true);

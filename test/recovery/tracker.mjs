@@ -1,0 +1,208 @@
+// What happens when the agent's own tests fail: rules checked on real, recorded test-runner output (no model, no VS Code).
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { attemptFeedback, copiedAnswer, hiddenResult, isTestFile, readReport, RecoveryTracker, testCommand, testEditCheck } from '../../out/context/recovery.js';
+
+// Recorded on 24 Dec 2026 from the runners themselves, shortened to the lines that matter.
+const UNITTEST_TWO = `test_fifteen_km (tests.test_fares.FareTest.test_fifteen_km) ... FAIL
+test_five_km (tests.test_fares.FareTest.test_five_km) ... FAIL
+
+======================================================================
+FAIL: test_fifteen_km (tests.test_fares.FareTest.test_fifteen_km)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/w/tests/test_fares.py", line 12, in test_fifteen_km
+    self.assertEqual(fare_for(15), 254)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^
+AssertionError: 253 != 254
+
+======================================================================
+FAIL: test_five_km (tests.test_fares.FareTest.test_five_km)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/w/tests/test_fares.py", line 9, in test_five_km
+    self.assertEqual(fare_for(5), 85)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+AssertionError: 84 != 85
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.001s
+
+FAILED (failures=2)
+`;
+const UNITTEST_ONE = `FAIL: test_fifteen_km (tests.test_fares.FareTest.test_fifteen_km)
+----------------------------------------------------------------------
+AssertionError: 253 != 254
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.001s
+
+FAILED (failures=1)
+`;
+const UNITTEST_OK = '..\n----------------------------------------------------------------------\nRan 2 tests in 0.000s\n\nOK\n';
+const UNITTEST_SKIPPED = 'ss\n----------------------------------------------------------------------\nRan 2 tests in 0.000s\n\nOK (skipped=2)\n';
+const UNITTEST_FEWER = '.\n----------------------------------------------------------------------\nRan 1 test in 0.000s\n\nOK\n';
+const UNITTEST_NONE = '\n----------------------------------------------------------------------\nRan 0 tests in 0.000s\n\nOK\n';
+const T = 'python3 -m unittest -v';
+const run = (output, exitCode, command = T, more = {}) => ({ command, cwd: '.', exitCode, timedOut: false, cancelled: false, output, ...more });
+
+test('test commands are recognised by the program that runs, not by a word in the line', () => {
+  const key = command => testCommand(command)?.key;
+  assert.equal(key('python3 -m unittest -v'), 'python -m unittest');
+  assert.equal(key('.venv/bin/python -m pytest tests/test_cli.py -q'), 'pytest tests/test_cli.py');
+  assert.equal(key('PYTHONPATH=. timeout 60 uv run pytest -x --tb=short'), 'pytest');
+  assert.equal(key('node --test --test-reporter=spec test/a.test.mjs'), 'node --test test/a.test.mjs');
+  assert.equal(key('pnpm run test:edits'), 'pnpm test:edits');
+  assert.equal(key('npx jest j'), 'jest j');
+  assert.equal(key('go test ./...'), 'go test ./...');
+  assert.equal(key('python3 tests/test_fares.py'), 'python tests/test_fares.py');
+  assert.equal(key('cd api && pytest'), 'cd api && pytest', 'The same command in another folder is another check.');
+  assert.equal(key('bash -lc "python3 -m unittest"'), 'python -m unittest');
+  assert.equal(key('python3 -m unittest \\\n  tests.test_fares'), 'python -m unittest tests.test_fares');
+  for (const other of ['pip install pytest', 'grep -rn unittest .', 'pytest --version', 'pytest --collect-only', 'python3 -c "print(16.9*15)"', 'cat tests/test_fares.py', 'npm install jest', 'node build.mjs', 'git diff']) assert.equal(key(other), undefined, other);
+});
+
+test('a test command whose exit code would be hidden is not run', () => {
+  for (const [command, why] of [[`${T} 2>&1 | tail -5`, /after a pipe/u], [`${T} || true`, /after \|\|/u], [`${T}; echo done`, /last command/u], [`${T} &`, /background/u], [`(cd app && ${T}) | head`, /after a pipe/u], [`bash -c "${T} | tail"`, /after a pipe/u], [`! ${T}`, /around/u], [`${T} && echo ok || echo bad`, /after \|\|/u]]) assert.match(hiddenResult(command) ?? '', why, command);
+  assert.match(hiddenResult(`${T} 2>&1 | tail -5`), /Run the tests by themselves: python3 -m unittest -v\./u, 'The model is told what to run instead.');
+  for (const command of [T, `${T} 2>&1`, `cd app && ${T}`, `${T} && echo ok`, `set -o pipefail; ${T} | tail -5`, 'ls | head', 'python3 -c "print(1)" | cat', 'git log | grep test']) assert.equal(hiddenResult(command), undefined, command);
+});
+
+test('each runner\'s own totals are read: tests that ran, failed and were skipped, the failing names and the first error', () => {
+  assert.deepEqual(readReport(UNITTEST_TWO), { ran: 2, failed: 2, skipped: 0, failing: ['test_fifteen_km', 'test_five_km'], values: ['253', '254', '84', '85'], error: 'AssertionError: 253 != 254' });
+  assert.deepEqual(readReport(UNITTEST_SKIPPED), { ran: 0, failed: 0, skipped: 2, failing: [], values: [] }, 'A skipped test did not run, although unittest counts it.');
+  const pytest = readReport("E   AssertionError: 253 != 254\n=========================== short test summary info ============================\nFAILED tests/test_a.py::A::test_bad - AssertionError: 253 != 254\nFAILED tests/test_a.py::A::test_err - ValueError: boom\n==================== 2 failed, 2 passed, 1 skipped in 0.02s ====================\n");
+  assert.deepEqual([pytest.ran, pytest.failed, pytest.skipped, pytest.failing, pytest.error], [4, 2, 1, ['test_bad', 'test_err'], 'AssertionError: 253 != 254']);
+  assert.equal(readReport('1 passed, 4 deselected in 0.00s\n').ran, 1);
+  assert.equal(readReport('no tests ran in 0.00s\n').ran, 0);
+  const tap = readReport("not ok 2 - rounds up\n  ---\n  error: |-\n    Expected values to be strictly equal:\n    \n    253 !== 254\n    \n  expected: 254\n  actual: 253\n  ...\n# tests 3\n# suites 0\n# pass 1\n# fail 1\n# cancelled 0\n# skipped 1\n# todo 0\n");
+  assert.deepEqual([tap.ran, tap.failed, tap.skipped, tap.failing, tap.error], [2, 1, 1, ['rounds up'], 'Expected values to be strictly equal: 253 !== 254']);
+  const spec = readReport('✔ adds (0.5ms)\n✖ rounds up (0.4ms)\nℹ tests 2\nℹ pass 1\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\n\n✖ failing tests:\n\n✖ rounds up (0.4ms)\n  AssertionError [ERR_ASSERTION]: 253 == 254\n');
+  assert.deepEqual([spec.ran, spec.failing, spec.error], [2, ['rounds up'], 'AssertionError [ERR_ASSERTION]: 253 == 254']);
+  const jest = readReport('  ● rounds up\n\n    expect(received).toBe(expected) // Object.is equality\n\n    Expected: 254\n    Received: 253\n\nTest Suites: 1 failed, 1 total\nTests:       1 failed, 1 skipped, 1 passed, 3 total\n');
+  assert.deepEqual([jest.ran, jest.failed, jest.skipped, jest.failing, jest.error], [2, 1, 1, ['rounds up'], 'Expected: 254, Received: 253']);
+  const vitest = readReport(' FAIL  v/a.test.js > fares > five\nAssertionError: expected 253 to be 254 // Object.is equality\n\n Test Files  1 failed (1)\n      Tests  1 failed | 1 passed | 1 skipped (3)\n');
+  assert.deepEqual([vitest.ran, vitest.failed, vitest.skipped, vitest.failing], [2, 1, 1, ['fares > five']]);
+  assert.equal(readReport(' Test Files  1 failed (1)\n      Tests  no tests\n').failed, 1, 'A test file that does not load is a failure.');
+  const mocha = readReport('  ✔ adds\n  1) rounds up\n\n  1 passing (3ms)\n  1 pending\n  1 failing\n\n  1) rounds up:\n\n      AssertionError [ERR_ASSERTION]: 253 == 254\n');
+  assert.deepEqual([mocha.ran, mocha.failed, mocha.skipped, mocha.failing, mocha.error], [2, 1, 1, ['rounds up'], 'AssertionError [ERR_ASSERTION]: 253 == 254']);
+  const cargo = readReport('test adds ... ok\ntest rounds ... FAILED\n\nthread \'rounds\' (2567) panicked at src/lib.rs:2:23:\nassertion `left == right` failed\n  left: 253\n right: 254\n\ntest result: FAILED. 1 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n');
+  assert.deepEqual([cargo.ran, cargo.failed, cargo.skipped, cargo.failing, cargo.error], [2, 1, 1, ['rounds'], 'left: 253, right: 254']);
+  const go = readReport('--- FAIL: TestRounds (0.00s)\n    a_test.go:4: got 253, want 254\nFAIL\nFAIL\tx\t0.002s\nFAIL\n');
+  assert.deepEqual([go.ran, go.failed, go.failing, go.error], [undefined, 1, ['TestRounds'], 'got 253, want 254'], 'go test without -v does not say how many tests ran.');
+  for (const report of [pytest, tap, spec, jest, vitest, mocha, cargo, go]) assert.deepEqual([...report.values].sort(), ['253', '254'], 'The compared values are read from every runner.');
+  assert.equal(readReport('Building...\nerror: something else\n'), undefined);
+});
+
+test('fail, fail, pass: attempts are counted per edit, with what changed and the agent\'s diagnosis', () => {
+  const tracker = new RecoveryTracker();
+  assert.equal(tracker.tested(run('ImportError: cannot import name fare_for\nRan 1 test in 0.0s\n\nFAILED (errors=1)\n', 1)), undefined, 'A run before the first edit is not an attempt.');
+  tracker.edited('fares/rates.py');
+  const first = tracker.tested(run(UNITTEST_TWO, 1));
+  assert.deepEqual([first.attempt, first.result, first.files, first.failing, first.error], [1, 'failed', ['fares/rates.py'], ['test_fifteen_km', 'test_five_km'], 'AssertionError: 253 != 254']);
+  assert.match(attemptFeedback(first), /^Attempt 1 of 3 failed: test_fifteen_km, test_five_km\. First error: AssertionError: 253 != 254\. Your next edit needs a diagnosis/u);
+  assert.equal(tracker.needsDiagnosis, true);
+  assert.equal(tracker.tested(run(UNITTEST_TWO, 1)), undefined, 'The same code again is not a new attempt.');
+  assert.equal(tracker.tested(run('253.49999999999997\n', 0, 'python3 -c "print(16.9*15)"')), undefined, 'A probe is not an attempt.');
+  tracker.explain('round() rounds halves to even, so 84.5 became 84.');
+  assert.equal(tracker.needsDiagnosis, false);
+  tracker.edited('fares/rates.py');
+  const second = tracker.tested(run(UNITTEST_ONE, 1));
+  assert.deepEqual([second.attempt, second.note, second.diagnosis], [2, 'test_five_km passes now.', 'round() rounds halves to even, so 84.5 became 84.']);
+  tracker.explain('16.9 * 15 is 253.4999 in binary floating point.');
+  tracker.edited('fares/rates.py');
+  const third = tracker.tested(run(UNITTEST_OK, 0));
+  assert.deepEqual([third.attempt, third.result, third.ran], [3, 'passed', 2]);
+  assert.deepEqual([tracker.outcome().outcome, tracker.outcome().message, tracker.failing], ['recovered', 'Recovered on attempt 3 of 3: 2 tests ran, none failed.', false]);
+  tracker.reset();
+  assert.deepEqual([tracker.outcome(), tracker.failing, tracker.stopped], [undefined, false, false]);
+});
+
+test('changing the command does not restart the count, and three failures stop the fix', () => {
+  const tracker = new RecoveryTracker();
+  for (const [index, command] of [T, 'python3 -m unittest tests.test_fares', 'python -m unittest tests/test_fares.py -v'].entries()) {
+    assert.equal(tracker.stopped, false);
+    tracker.edited('fares/rates.py');
+    assert.equal(tracker.tested(run(UNITTEST_ONE, 1, command)).attempt, index + 1);
+  }
+  assert.equal(tracker.stopped, true);
+  const { outcome, message } = tracker.outcome();
+  assert.equal(outcome, 'stopped');
+  assert.match(message, /^Stopped after 3 failed attempts\. Still failing: test_fifteen_km\./u);
+  assert.match(tracker.outcome().attempts[2].note, /^Same failure as before/u);
+  assert.match(attemptFeedback(tracker.outcome().attempts[2]), /accepts no more edits or commands[\s\S]*Say plainly that the task is not done/u);
+});
+
+test('a green run that does not prove the fix is not a pass', () => {
+  const after = (output, exitCode, command = T, more = {}) => {
+    const tracker = new RecoveryTracker();
+    tracker.edited('fares/rates.py'); tracker.tested(run(UNITTEST_TWO, 1)); tracker.edited('fares/rates.py');
+    return { tracker, attempt: tracker.tested(run(output, exitCode, command, more)) };
+  };
+  assert.equal(after(UNITTEST_OK, 0).attempt.result, 'passed');
+  const doubt = (output, command, more) => { const { attempt, tracker } = after(output, 0, command, more); assert.equal(attempt.result, 'unconfirmed', `${command ?? T}: ${output}`); assert.equal(tracker.outcome().outcome, 'unconfirmed'); return attempt.note; };
+  assert.match(doubt(UNITTEST_SKIPPED), /no test ran; 2 more tests skipped/u);
+  assert.match(doubt(UNITTEST_FEWER), /only 1 test ran, the failing run had 2/u);
+  assert.match(doubt(UNITTEST_NONE), /no test ran/u);
+  assert.match(doubt(UNITTEST_FEWER, 'python3 -m unittest tests.test_fares.FareTest.test_five_km'), /not the run that failed; run python3 -m unittest -v again/u);
+  assert.match(doubt(UNITTEST_OK, `${T} | tail -4`), /after a pipe/u);
+  assert.match(doubt('ok\n'), /the failing run counted 2 tests, this one counts none/u);
+  assert.match(doubt(UNITTEST_OK, T, { changedTests: ['tests/test_fares.py'] }), /tests\/test_fares\.py was changed by a command/u);
+  assert.equal(after(UNITTEST_ONE, 0, `${T} || true`).attempt.result, 'failed', 'The output says a test failed, whatever the exit code says.');
+});
+
+test('a doubtful green run is settled by running the failing check again, and a wider suite also counts', () => {
+  const tracker = new RecoveryTracker();
+  tracker.edited('a.py');
+  tracker.tested(run(UNITTEST_ONE.replace('Ran 2 tests', 'Ran 1 test'), 1, 'python3 -m unittest tests.test_fares'));
+  tracker.edited('a.py');
+  assert.equal(tracker.tested(run(UNITTEST_FEWER, 0, 'python3 -m unittest tests.other')).result, 'unconfirmed');
+  const settled = tracker.tested(run(UNITTEST_OK, 0, T));
+  assert.deepEqual([settled.attempt, settled.result, settled.files], [2, 'passed', ['a.py']], 'The whole suite ran at least as many tests.');
+  // Green on a narrow run, then red on the whole suite with no edit in between: the first pass was not the whole story.
+  assert.equal(tracker.tested(run(UNITTEST_ONE, 1)).attempt, 2);
+  assert.equal(tracker.failing, true);
+});
+
+test('a run that never started is a setup problem, not a failed attempt', () => {
+  const tracker = new RecoveryTracker();
+  tracker.edited('a.py');
+  for (const item of [run('/bin/sh: pytest: command not found\n', 127, 'pytest'), run('/usr/bin/python3: No module named pytest\n', 1, 'python3 -m pytest -q'), run("ModuleNotFoundError: No module named 'tests.nope'\n\nRan 1 test in 0.000s\n\nFAILED (errors=1)\n", 1, 'python3 -m unittest tests.nope'), run('no tests ran in 0.00s\nERROR: file or directory not found: tests/none.py\n', 4, 'pytest tests/none.py')]) assert.equal(tracker.tested(item), undefined, item.command);
+  assert.equal(tracker.tested(run('', null, T, { timedOut: true })).error, 'The tests did not finish before the timeout.', 'A test that hangs is a failed attempt.');
+});
+
+test('edits that only make the tests look green are refused or shown to the user', () => {
+  const before = 'import unittest\n\nclass FareTest(unittest.TestCase):\n    def test_five_km(self):\n        self.assertEqual(fare_for(5), 85)\n\n    def test_fifteen_km(self):\n        self.assertEqual(fare_for(15), 254)\n';
+  const request = 'Add fare_for(km). Make tests/test_fares.py pass.';
+  const check = (after, options = {}) => testEditCheck({ path: 'tests/test_fares.py', start: before, before, after, request, failing: true, ...options });
+  assert.match(check(before.replace('class FareTest', '@unittest.skip("later")\nclass FareTest')).refuse, /it skips tests, so the tests could pass/u);
+  assert.match(check(before.replace('    def test_fifteen_km', '    @unittest.expectedFailure\n    def test_fifteen_km')).refuse, /skips tests/u);
+  assert.match(check(before.replace(/\n    def test_fifteen_km[\s\S]*$/u, '\n')).refuse, /it removes 1 test\b/u);
+  assert.match(check(before.replace('        self.assertEqual(fare_for(15), 254)', '        # self.assertEqual(fare_for(15), 254)\n        pass')).refuse, /it removes 1 assertion\b/u);
+  assert.match(check(before.replace('254', '253')).warning, /`self\.assertEqual\(fare_for\(15\), 254\)` becomes `self\.assertEqual\(fare_for\(15\), 253\)`\. Approve it only if the test was wrong/u);
+  assert.match(check(before.replace('import unittest', 'import unittest, os')).warning, /changes the test file/u);
+  const added = before + '\n    def test_one_km(self):\n        self.assertEqual(fare_for(1), 17)\n';
+  assert.deepEqual(check(added, { failing: false }), {}, 'Adding a test is normal work.');
+  const asked = check(before.replace('    def test_fifteen_km', '    @unittest.skip("later")\n    def test_fifteen_km'), { request: 'Skip the fifteen km test for now' });
+  assert.deepEqual([asked.refuse, /it skips tests/u.test(asked.warning)], [undefined, true], 'When the user asks for it, Forge only shows it.');
+  // A test the agent itself added in this request may be reworked, but the user still sees it; the older tests stay protected.
+  const own = before + '\n    def test_one_km(self):\n        self.assertEqual(fare_for(1), 16)\n';
+  assert.match(check(own.replace('fare_for(1), 16', 'fare_for(1), 17'), { before: own }).warning, /fare_for\(1\), 16\)` becomes/u);
+  assert.match(check(before, { before: own }).warning, /changes what the tests expect/u);
+  assert.match(check(own.replace(/    def test_five_km[\s\S]*?85\)\n\n/u, ''), { before: own, start: own }).refuse, /it removes 1 test\b/u);
+  assert.deepEqual(check(own, { start: '', before: '', failing: false }), {}, 'A new test file is normal work.');
+  assert.match(testEditCheck({ path: 'a.test.js', start: "test('a', () => { expect(f(1)).toBe(2); });\n", before: "test('a', () => { expect(f(1)).toBe(2); });\n", after: "test.skip('a', () => { expect(f(1)).toBe(2); });\n", request, failing: false }).refuse, /skips tests/u);
+  assert.deepEqual(['tests/test_fares.py', 'src/app.test.ts', 'pkg/a_test.go', 'conftest.py', 'src/test/java/AppTest.java', 'test_x.py', '__tests__/a.js'].map(isTestFile), Array(7).fill(true));
+  assert.deepEqual(['fares/rates.py', 'src/latest.ts', 'contest.py', 'src/attestation/a.ts'].map(isTestFile), Array(4).fill(false));
+});
+
+test('writing the expected answer into the code is noticed; computing it is not', () => {
+  const before = 'RATE_PER_KM = 16.90\n\n\ndef fare_for(km):\n    return round(RATE_PER_KM * km)\n';
+  const values = readReport(UNITTEST_TWO).values;
+  const check = body => copiedAnswer({ path: 'fares/rates.py', before, after: before.replace('    return round(RATE_PER_KM * km)', body), values, request: 'Add fare_for(km).' });
+  assert.match(check('    if km == 15:\n        return 254\n    return round(RATE_PER_KM * km)'), /writes 254, a value from the failing test, into fares\/rates\.py/u);
+  assert.match(check('    return {5: 85, 15: 254}.get(km, round(RATE_PER_KM * km))'), /254 and 85|85 and 254/u);
+  assert.equal(check('    paise = round(RATE_PER_KM * 100)\n    return (paise * km + 50) // 100'), undefined);
+  assert.equal(check('    return int(Decimal(str(RATE_PER_KM)) * km + Decimal("0.5"))'), undefined);
+  assert.equal(check('    # 253.5 rounds up to 254\n    return int(RATE_PER_KM * km + 0.5)'), undefined, 'A comment is not code.');
+});

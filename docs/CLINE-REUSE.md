@@ -65,3 +65,7 @@ Inspected `sdk/packages/core/src/extensions/tools/executors/bash.ts` at the pinn
 ## New problems after a save: 19 Nov 2026
 
 Inspected `apps/vscode/src/integrations/diagnostics/index.ts` (`getNewDiagnostics`) and its use in `apps/vscode/src/core/prompts/responses.ts` (`newProblemsMessage`) at the pinned commit. Cline compares the editor's diagnostics before and after an edit and adds only new problems to the edit result. Decision: reuse the idea, not the code. The Cline files use its host bridge and `FileDiagnostics` types; ours is a 30-line `src/edits/diagnostics.ts` (match by source and message, errors only, at most ten) called from `EditorBridge.settleEdits`, which waits up to 2.5 s for VS Code to re-check the saved files. Works with whatever language servers the window has; without one, nothing is added.
+
+## Failed tests and attempts: 24 Dec 2026
+
+Looked at the pinned commit (7a7878cb) for something that counts failed test runs or guards tests: `sdk/packages/core/src/runtime/safety/` (loop-detection.ts, mistake-tracker.ts, rules.ts) and a text search of `sdk/packages/*/src` and `apps/vscode/src`. `mistake-tracker.ts` counts tool errors in a row (an API error, an invalid call, a failed tool), and Forge already follows that model in `RunGuard`; a failing test is a successful tool call, so it never counts there. No match in the searched folders for attempts per edit, skipped or removed tests, or hidden exit codes. Decision: write our own small `src/context/recovery.ts`; no Cline code used.
