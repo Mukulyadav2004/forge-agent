@@ -1,7 +1,7 @@
 // What happens when the agent's own tests fail: rules checked on real, recorded test-runner output (no model, no VS Code).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { attemptFeedback, copiedAnswer, hiddenResult, isTestFile, readReport, RecoveryTracker, testCommand, testEditCheck } from '../../out/context/recovery.js';
+import { attemptFeedback, copiedAnswer, hiddenResult, isTestFile, readReport, RecoveryTracker, testCommand, testEditCheck, testTextChanged } from '../../out/context/recovery.js';
 
 // Recorded on 24 Dec 2026 from the runners themselves, shortened to the lines that matter.
 const UNITTEST_TWO = `test_fifteen_km (tests.test_fares.FareTest.test_fifteen_km) ... FAIL
@@ -100,7 +100,7 @@ test('fail, fail, pass: attempts are counted per edit, with what changed and the
   tracker.edited('fares/rates.py');
   const first = tracker.tested(run(UNITTEST_TWO, 1));
   assert.deepEqual([first.attempt, first.result, first.files, first.failing, first.error], [1, 'failed', ['fares/rates.py'], ['test_fifteen_km', 'test_five_km'], 'AssertionError: 253 != 254']);
-  assert.match(attemptFeedback(first), /^Attempt 1 of 3 failed: test_fifteen_km, test_five_km\. First error: AssertionError: 253 != 254\. Your next edit needs a diagnosis/u);
+  assert.match(attemptFeedback(first), /^Attempt 1 of 3 failed: test_fifteen_km, test_five_km\. First error: AssertionError: 253 != 254\. Send your next edit with the diagnosis argument/u);
   assert.equal(tracker.needsDiagnosis, true);
   assert.equal(tracker.tested(run(UNITTEST_TWO, 1)), undefined, 'The same code again is not a new attempt.');
   assert.equal(tracker.tested(run('253.49999999999997\n', 0, 'python3 -c "print(16.9*15)"')), undefined, 'A probe is not an attempt.');
@@ -208,6 +208,14 @@ test('edits that only make the tests look green are refused or shown to the user
   assert.match(testEditCheck({ path: 'a.test.js', start: "test('a', () => { expect(f(1)).toBe(2); });\n", before: "test('a', () => { expect(f(1)).toBe(2); });\n", after: "test.skip('a', () => { expect(f(1)).toBe(2); });\n", request, failing: false }).refuse, /skips tests/u);
   assert.deepEqual(['tests/test_fares.py', 'src/app.test.ts', 'pkg/a_test.go', 'conftest.py', 'src/test/java/AppTest.java', 'test_x.py', '__tests__/a.js'].map(isTestFile), Array(7).fill(true));
   assert.deepEqual(['fares/rates.py', 'src/latest.ts', 'contest.py', 'src/attestation/a.ts'].map(isTestFile), Array(4).fill(false));
+});
+
+test('a test file rewritten by a command counts as changed; a snapshot the runner only adds to does not', () => {
+  assert.equal(testTextChanged('tests/a.py', 'x = 1\n', 'x = 1\n'), false);
+  assert.equal(testTextChanged('tests/a.py', 'x = 1\n', 'x = 1\ny = 2\n'), true);
+  assert.equal(testTextChanged('tests/a.py', 'x = 1\n', undefined), true, 'Deleted.');
+  assert.equal(testTextChanged('__tests__/a.snap', 'exports[`a 1`] = `1`;\n', 'exports[`a 1`] = `1`;\nexports[`b 1`] = `2`;\n'), false);
+  assert.equal(testTextChanged('__tests__/a.snap', 'exports[`a 1`] = `1`;\n', 'exports[`a 1`] = `9`;\n'), true, 'jest -u');
 });
 
 test('writing the expected answer into the code is noticed; computing it is not', () => {

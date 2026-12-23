@@ -101,6 +101,13 @@ test('three different failures with three different commands stop the fix, and t
   assert.equal(run.outcome.title, 'Stopped after 3 failed attempts', '... and the outcome says what the tests showed.');
 });
 
+test('after the last attempt an agent that stops when told can still write its conclusion', async () => {
+  const run = await play('stops-when-told');
+  assert.deepEqual([run.attempts.length, run.commands.length, run.decisions.length], [3, 3, 6]);
+  assert.match(run.messages.at(-1).text, /^Three attempts failed\./u);
+  assert.equal(run.outcome.title, 'Stopped after 3 failed attempts');
+});
+
 test('an agent that goes on after the last attempt is refused, then stopped', async () => {
   const run = await play('never-stops');
   assert.deepEqual([results(run.attempts), run.commands.length, run.decisions.length], [['1 failed', '2 failed', '3 failed'], 3, 6], 'Nothing more is run, and the user is asked nothing more.');

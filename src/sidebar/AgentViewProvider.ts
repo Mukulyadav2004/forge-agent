@@ -95,6 +95,8 @@ export class AgentViewProvider implements vscode.WebviewViewProvider, vscode.Dis
       commandsLeft: () => number;
       /** Refuses a command, runs it (the user's own test command) or leaves it to the user, before anyone is asked. */
       decideCommand: (argumentsJson: string) => { status: 'ask' | 'allow' } | { status: 'deny'; reason: string };
+      /** A new reply of the agent asks for approvals. */
+      beginApprovals: () => void;
       /** Shows how fixing the failing tests ended, if any failed. */
       finishRecovery: () => void;
       /** Whether the attempts are used up, and why the last green test run does not count. */
@@ -449,6 +451,7 @@ ${selectedText}`;
    * When every waiting approval was decided without the user (Edit Selection or an invalid call), the turn resumes at once.
    */
   private async prepareApprovals(chat: HeldChat): Promise<void> {
+    if (chat.approvals.length) this.actions.beginApprovals();
     // Commands Forge decides by itself: a test run whose result would be hidden, anything after the last attempt, or the
     // one test command the user allowed in the settings.
     for (const item of chat.approvals) {
@@ -544,7 +547,7 @@ ${selectedText}`;
     return [
       open.length ? `These requirements from your plan have no change yet: ${open.map(item => `"${item.quote}" (planned: ${item.file})`).join('; ')}. Do them now, or call plan_task again with a skip_reason that says plainly why not.` : '',
       failing.length ? `${failing.length === 1 ? 'This command' : 'These commands'} failed and ${failing.length === 1 ? 'was' : 'were'} not run again successfully: ${failing.slice(0, 5).map(item => `${item.command.slice(0, 160)} (exit ${item.exitCode ?? 'signal'})`).join('; ')}. A different or narrower command passing does not show ${failing.length === 1 ? 'it passes' : 'they pass'}. Fix the cause and run ${failing.length === 1 ? 'it' : 'them'} again, or say plainly in your summary which still fail.` : '',
-      doubt ? `The last test run is green, but it is not a pass. ${doubt} Resolve that, or say plainly in your summary that the fix is not confirmed.` : '',
+      doubt ? `${doubt} Resolve that, or say plainly in your summary that the fix is not confirmed.` : '',
       last?.exitCode === 0 && last.savedAfter ? `${last.savedAfter} was saved after the last passing command (${last.command.slice(0, 160)}), so that run did not test it. Run the tests again before you summarize.` : '',
     ].filter(Boolean);
   }

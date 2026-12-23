@@ -19,7 +19,7 @@ import { savedExcerpt } from '../edits/lineChanges';
 import { describeProblems, newProblems } from '../edits/diagnostics';
 import { checkPlanCoverage, checklistLine, failureSignature, GUARD_LIMITS, itemStatus, placeholderLine, PLAN_LIMITS, progressReport, RunGuard, unresolvedFailures } from '../context/plan';
 import type { PlanItem } from '../context/plan';
-import { ATTEMPT_LIMIT, attemptFeedback, copiedAnswer, DIAGNOSIS_CHARACTERS, hiddenResult, isTestFile, isTestSetup, isTestSource, RecoveryTracker, RuleRefusal, STOPPED, testCommand, testEditCheck } from '../context/recovery';
+import { ATTEMPT_LIMIT, attemptFeedback, copiedAnswer, DIAGNOSIS_CHARACTERS, hiddenResult, isTestFile, isTestSetup, isTestSource, RecoveryTracker, RuleRefusal, STOPPED, testCommand, testEditCheck, testTextChanged } from '../context/recovery';
 import type { Problem } from '../edits/diagnostics';
 import type { WorkspaceFiles } from '../workspace/WorkspaceFiles';
 import type { ToolLog, ToolName } from '../observability/events';
@@ -127,7 +127,7 @@ export class EditorBridge implements vscode.Disposable {
     this.budgetUsed = 0; this.editScope = scope; this.commandsRun = 0; this.awaitingReview.clear(); this.reviewed.clear(); this.options.edits.beginRequest();
     this.requestText = requestText; this.plan = undefined; this.changedPaths.clear(); this.guard.reset(); this.refusals.clear(); this.lastCommand = undefined;
     this.textAtStart.clear(); this.textSaved.clear(); this.problemsAtStart.clear(); this.commandResults.clear(); this.seenPaths.clear();
-    this.recovery.reset(); this.testTexts = undefined; this.reportedTests.clear(); this.shownOutcome = ''; this.refusedAfterStop = 0;
+    this.recovery.reset(); this.testTexts = undefined; this.reportedTests.clear(); this.shownOutcome = ''; this.refusedReplies = 0; this.refusedNow = false;
     this.activityEvents.fire({ kind: 'request', limit: CONTEXT_BUDGET });
   }
   /**
@@ -179,7 +179,10 @@ export class EditorBridge implements vscode.Disposable {
   /** Why the last green test run does not count, while that is open. */
   get recoveryDoubt(): string | undefined { return this.recovery.doubt; }
   private shownOutcome = '';
-  private refusedAfterStop = 0;
+  private refusedReplies = 0;
+  private refusedNow = false;
+  /** The agent sent a new set of calls. Refusals after the last attempt are counted per reply, because one reply can hold several calls. */
+  beginApprovals(): void { if (this.refusedNow) this.refusedReplies++; this.refusedNow = false; }
   /** When the turn ends: how the fixing went, from the test runs themselves. Shown again only when it changed. */
   finishRecovery(): void {
     const outcome = this.recovery.outcome();
@@ -213,7 +216,7 @@ export class EditorBridge implements vscode.Disposable {
   private async changedTests(command: string): Promise<string[]> {
     const changed: string[] = [];
     for (const [path, text] of this.testTexts ?? []) {
-      if (await this.readDisk(path) === text) continue;
+      if (!testTextChanged(path, text, await this.readDisk(path))) continue;
       changed.push(path);
       if (this.reportedTests.has(path)) continue;
       this.reportedTests.add(path);
@@ -264,8 +267,9 @@ export class EditorBridge implements vscode.Disposable {
     const outcome = this.guard.outcome(false, reason);
     const command = name === 'run_command' && typeof (input as { command?: unknown } | null)?.command === 'string' ? (input as { command: string }).command : '';
     if (hiddenResult(command)) this.recovery.refused(testCommand(command)?.plain ?? command);
-    // After the last attempt one refused call is an answer; a second one means the agent is not going to stop by itself.
-    const ignored = this.recovery.stopped && ++this.refusedAfterStop >= 2 ? 'the attempts to fix the tests are used up, and the agent went on trying to edit or run commands.' : undefined;
+    // After the last attempt one refused reply is an answer; a second one means the agent is not going to stop by itself.
+    if (this.recovery.stopped) this.refusedNow = true;
+    const ignored = this.recovery.stopped && this.refusedReplies >= 1 ? 'the attempts to fix the tests are used up, and the agent went on trying to edit or run commands.' : undefined;
     const stop = ignored ?? verdict.stop ?? outcome.stop;
     if (stop) this.stopTurn(stop);
     return verdict.notice ? `${reason}\n${verdict.notice}` : reason;

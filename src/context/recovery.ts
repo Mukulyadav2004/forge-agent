@@ -299,7 +299,7 @@ export class RecoveryTracker {
   get doubt(): string | undefined {
     if (this.refusedRun) return `No test run counts yet: Forge did not start the last one, because its result would have been hidden. Run ${this.refusedRun} by itself.`;
     const last = this.current.at(-1);
-    return last?.result === 'unconfirmed' ? last.note : undefined;
+    return last?.result === 'unconfirmed' ? `The last test run is green, but it is not a pass. ${last.note ?? ''}` : undefined;
   }
   refused(plain: string): void { if (this.anySaved) this.refusedRun = plain; }
   /** After a failed attempt the first edit must say what the failure showed. */
@@ -411,7 +411,7 @@ export function attemptFeedback(attempt: Attempt): string {
   const facts = [`${title} failed${attempt.failing.length ? `: ${named(attempt.failing)}` : ''}. First error: ${attempt.error ?? 'none shown'}.`, attempt.note ?? ''].filter(Boolean).join(' ');
   return attempt.attempt >= ATTEMPT_LIMIT
     ? `${facts} That was the last attempt: Forge accepts no more edits or commands in this request. Write your final message now: what each attempt showed, what still fails, and your best next idea. Say plainly that the task is not done.`
-    : `${facts} Your next edit needs a diagnosis: one sentence on what this failure shows and what the edit changes. If you are not sure of the cause, print one real value with a small command first. Change the code, not the test.`;
+    : `${facts} Send your next edit with the diagnosis argument: one sentence on what this failure shows and what the edit changes. If you are not sure of the cause, print one real value with a small command first. Change the code, not the test.`;
 }
 
 // ---------------------------------------------------------------- edits that would only look like a fix
@@ -430,6 +430,13 @@ export function isTestFile(path: string): boolean {
 }
 /** Test code and stored snapshots: the files whose text a command must not change behind the user's back ("jest -u" rewrites snapshots). */
 export function isTestSource(path: string): boolean { return isTestFile(path) && /\.(?:py|[cm]?[jt]sx?|go|rs|java|kts?|rb|php|cs|swift|exs?|[rR]|cc?|cpp|h|snap)$/u.test(path); }
+/** A command changed this test file. New snapshots that a runner adds by itself are normal; a rewritten one is not. */
+export function testTextChanged(path: string, before: string, now: string | undefined): boolean {
+  if (now === before) return false;
+  if (now === undefined || !path.endsWith('.snap')) return true;
+  const lines = new Set(now.split('\n'));
+  return !before.split('\n').every(line => lines.has(line));
+}
 /** Files that decide which tests run and how. */
 export function isTestSetup(path: string): boolean {
   return /^(?:pytest\.ini|tox\.ini|setup\.cfg|pyproject\.toml|package\.json|noxfile\.py|\.mocharc\..+|(?:jest|vitest)\.config\..+|Makefile)$/u.test(path.replace(/\\/gu, '/').split('/').pop() ?? '');

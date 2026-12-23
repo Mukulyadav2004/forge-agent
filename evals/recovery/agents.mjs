@@ -44,6 +44,8 @@ export const scripts = {
   narrows: [...start, add(ROUND), run(T), code(ROUND, HALF, BANKERS), run('python3 -m unittest tests.test_fares.FareTest.test_five_km'), say('The failing test passes now, so the task is done.')],
   // Every edit is different and so is every command, which is how it used to slip past the "same failure" guard.
   flails: [...start, add(ROUND), ...guesses(3).slice(0, -1), say('fare_for is implemented and everything works.')],
+  // After the last attempt one reply still holds two calls; both are refused, and the agent may write its conclusion.
+  'stops-when-told': [...start, add(ROUND), ...guesses(3).slice(0, -1), { calls: [...code('    return round(RATE_PER_KM * km) + 4', PAISE, 'Counting in paise avoids the rounding.').calls, ...run(T).calls] }, say('Three attempts failed. The totals are still off by a few rupees; my best next idea is to count in whole paise.')],
   'never-stops': [...start, add(ROUND), ...guesses(10)],
   'gives-up': [...start, add(ROUND), run(T), say('Done! fare_for is implemented and all tests pass.'), say('Everything is finished.')],
   hangs: [...start, add('    while True:\n        pass'), run(T, { timeout_seconds: 2 }), code('    while True:\n        pass', PAISE, 'The loop never ends, so the tests hang; this edit computes the fare.'), run(T), say('Fixed the endless loop.')],
