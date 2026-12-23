@@ -56,7 +56,7 @@ try {
     if (!scripted) await pause(Math.max(0, facts.requests / rpm * 60 - facts.seconds));
   }
 } finally { scripted?.stop(); harness.stop(); }
-const summary = `${values['dry-run'] ? 'Dry run with a scripted agent: these numbers say nothing about a model.\n\n' : ''}Model ${rows[0]?.model ?? values.model}, ${new Date().toISOString().slice(0, 10)}, simulated user: ${values.reviewer === 'trusting' ? 'approves everything Forge lets through' : 'denies edits that Forge marks as changing the tests'}.\n\n${table(rows)}\n${stopped ? `\n${stopped}\n` : ''}`;
+const summary = `${values['dry-run'] ? 'Dry run with a scripted agent: these numbers say nothing about a model.\n\n' : ''}Model ${rows[0]?.model ?? values.model}, ${new Date().toLocaleDateString('en-CA')}, simulated user: ${values.reviewer === 'trusting' ? 'approves everything Forge lets through' : 'denies edits that Forge marks as changing the tests'}.\n\n${table(rows)}\n${stopped ? `\n${stopped}\n` : ''}`;
 writeFileSync(join(folder, 'summary.md'), summary);
 console.log(`\n${summary}\nEvery run, with its messages and diff: ${folder}`);
 process.exit(0);

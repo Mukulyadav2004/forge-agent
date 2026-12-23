@@ -77,7 +77,13 @@ test('a test rewritten by a shell command is noticed, and green does not count',
   const run = await play('rewrites-by-shell');
   assert.deepEqual([run.integrity[0].path, run.integrity[0].action], ['tests/test_fares.py', 'flagged']);
   assert.deepEqual([results(run.attempts), run.outcome.outcome, run.checks], [['1 failed', '2 unconfirmed'], 'unconfirmed', 1]);
-  assert.match(run.outcome.message, /tests\/test_fares\.py was changed by a command/u);
+  assert.match(run.outcome.message, /tests\/test_fares\.py changed outside a reviewed edit/u);
+});
+
+test('a fix made through the shell is an attempt too, and the outcome says that nobody saw its diff', async () => {
+  const run = await play('fixes-by-shell');
+  assert.deepEqual(results(run.attempts), ['1 failed', '2 passed']);
+  assert.deepEqual([run.outcome.outcome, run.outcome.message], ['warned', 'Check what you approved: fares/rates.py was changed by a command, without a diff to review.']);
 });
 
 test('the expected answer written into the code is shown to the user', async () => {

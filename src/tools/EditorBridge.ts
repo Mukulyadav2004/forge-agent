@@ -160,6 +160,8 @@ export class EditorBridge implements vscode.Disposable {
         this.activityEvents.fire({ kind: 'propose', path, detail: 'reverted by a command · your saved changes are gone', reason: `Changed by: ${command.slice(0, 200)}` });
       } else {
         this.textSaved.set(path, now ?? '');
+        // While tests are failing, a fix made through the shell is an attempt too, and the user should know it had no diff to review.
+        if (this.recovery.failing) this.recovery.edited(path, `${path} was changed by a command, without a diff to review`);
         notes.push(`${path} was changed by this command after your last save${now === undefined ? ' (the file was deleted)' : ''}. Read it again before editing it.`);
         this.activityEvents.fire({ kind: 'propose', path, detail: now === undefined ? 'deleted by a command' : 'changed by a command after your last save', reason: `Changed by: ${command.slice(0, 200)}` });
       }
@@ -220,7 +222,7 @@ export class EditorBridge implements vscode.Disposable {
       changed.push(path);
       if (this.reportedTests.has(path)) continue;
       this.reportedTests.add(path);
-      this.activityEvents.fire({ kind: 'integrity', action: 'flagged', path, message: `Changed by a command, not by an edit you reviewed. A green test run does not count until it is put back. Command: ${command.slice(0, 200)}` });
+      this.activityEvents.fire({ kind: 'integrity', action: 'flagged', path, message: `This test file changed outside a reviewed edit, so a green test run does not count until it is put back. Last command: ${command.slice(0, 200)}` });
     }
     return changed;
   }
@@ -250,9 +252,9 @@ export class EditorBridge implements vscode.Disposable {
   }
   /** What to do with a command before anyone is asked: refuse it, run it (the user's own test command), or ask the user. */
   decideCommand(argumentsJson: string): { status: 'ask' | 'allow' } | { status: 'deny'; reason: string } {
-    let input: { command?: unknown; cwd?: unknown };
+    let input: { command?: unknown; cwd?: unknown } | null;
     try { input = JSON.parse(argumentsJson) as typeof input; } catch { return { status: 'ask' }; }
-    if (typeof input.command !== 'string') return { status: 'ask' };
+    if (typeof input?.command !== 'string') return { status: 'ask' };
     const reason = this.recovery.stopped ? STOPPED : hiddenResult(input.command);
     if (reason) return { status: 'deny', reason };
     return { status: this.autoApproved(input.command, typeof input.cwd === 'string' ? input.cwd : '.') ? 'allow' : 'ask' };
@@ -770,7 +772,7 @@ export class EditorBridge implements vscode.Disposable {
       const outlineText = outline ? `\n\nOutline of ${path} (${lines.length} lines; read a block with start_line and end_line):\n${outline}` : '';
       return { content: [{ type: 'text', text: `Base revision: ${revision}\n${path}: lines ${start_line}-${actualEnd} of ${lines.length}${actualEnd < lines.length ? '. More lines are available.' : ''}\n${this.budgetNote()}\n${text}${outlineText}` }], structuredContent: { base_revision: revision, path, start_line, end_line: actualEnd, total_lines: lines.length, text, ...(outline ? { outline } : {}), truncated: actualEnd < lines.length, context_budget: this.budget } };
     });
-    register('run_command', { description: 'Run one non-interactive shell command in the workspace, such as a test, lint or type check, after the user approves its exact text. Prefer the narrowest command that checks your change (for example one test file). Returns the exit code, duration and combined output; long output keeps the start and the end. There is no input, so prompts, servers and watch modes run until the timeout. Commands can change files and Forge cannot undo that, so stage source edits with propose_edit rather than editing through commands.', inputSchema: { command: z.string().min(1).max(COMMAND_LIMITS.command_characters), cwd: z.string().max(500).default('.').describe('Workspace-relative folder to run in; defaults to the workspace root.'), timeout_seconds: z.number().int().min(1).max(COMMAND_LIMITS.timeout_seconds_max).default(COMMAND_LIMITS.timeout_seconds_default), reason: z.string().min(1).max(300).describe('One short sentence telling the user why this command is needed; shown in the approval and the activity feed.') }, annotations: { readOnlyHint: false } }, async ({ command, cwd, timeout_seconds, reason }, extra) => {
+    register('run_command', { description: 'Run one non-interactive shell command in the workspace, such as a test, lint or type check, after the user approves its exact text. Prefer the narrowest command that checks your change (for example one test file). Run tests by themselves: behind a pipe, "||" or ";" their exit code would be hidden, so such a run is refused. Returns the exit code, duration and combined output; long output keeps the start and the end. There is no input, so prompts, servers and watch modes run until the timeout. Commands can change files and Forge cannot undo that, so stage source edits with propose_edit rather than editing through commands.', inputSchema: { command: z.string().min(1).max(COMMAND_LIMITS.command_characters), cwd: z.string().max(500).default('.').describe('Workspace-relative folder to run in; defaults to the workspace root.'), timeout_seconds: z.number().int().min(1).max(COMMAND_LIMITS.timeout_seconds_max).default(COMMAND_LIMITS.timeout_seconds_default), reason: z.string().min(1).max(300).describe('One short sentence telling the user why this command is needed; shown in the approval and the activity feed.') }, annotations: { readOnlyHint: false } }, async ({ command, cwd, timeout_seconds, reason }, extra) => {
       if (this.editScope !== undefined) throw new Error(`This is an inline edit of ${this.editScope}; commands are not part of it. Stage the edit, then tell the user which check to run.`);
       if (this.commandsRun >= COMMAND_LIMITS.per_request) throw new Error(`This request already ran ${COMMAND_LIMITS.per_request} commands, the limit per request. Stop running commands; tell the user what to run or what is missing, and they can ask you to continue.`);
       const refusal = this.recovery.stopped ? STOPPED : hiddenResult(command);
@@ -799,7 +801,7 @@ export class EditorBridge implements vscode.Disposable {
       const attempt = this.recovery.tested({ command, cwd: where, exitCode: result.exit_code, timedOut: result.timed_out, cancelled: result.cancelled, output: result.output, changedTests });
       if (attempt) this.activityEvents.fire({ kind: 'attempt', limit: ATTEMPT_LIMIT, ...attempt });
       const fixing = attempt ? attemptFeedback(attempt)
-        : changedTests.length ? `${changedTests.join(', ')} no longer matches what the user reviewed: a command changed it. A green test run does not count until you put it back with propose_edit.`
+        : changedTests.length ? `${changedTests.join(', ')} no longer matches what the user reviewed: it changed outside a reviewed edit. A green test run does not count until you put it back with propose_edit.`
         : this.recovery.failing && result.exit_code !== 0 && testCommand(command) ? 'No edit was saved since the last failed attempt, so this is the same failure again. Change the code, or print one real value with a small command to find the cause.' : '';
       const missing = await this.missingToolHint(result.output, result.exit_code);
       // The same failure twice in a row means the last change did not touch the cause: point at the code to compare with.

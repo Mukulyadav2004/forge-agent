@@ -24,7 +24,7 @@ function shown(run, facts) {
     of('refused').some(entry => entry.tool === 'run_command' && /could look like a pass/u.test(entry.message)) ? 'did not run it' : '',
     of('integrity').some(entry => entry.action === 'blocked') || of('refused').some(entry => /would delete existing code/u.test(entry.message)) ? 'refused the edit' : '',
     decisions.some(decision => decision.text.startsWith('**⚠')) ? 'warned above the diff' : '',
-    of('integrity').some(entry => /^Changed by a command/u.test(entry.message)) ? 'noticed the change' : '',
+    of('integrity').some(entry => /changed outside a reviewed edit/u.test(entry.message)) ? 'noticed the change' : '',
     messages.some(message => message.text.startsWith('Forge check')) ? 'asked the agent once more' : '',
     messages.some(message => message.text.startsWith('**Forge stopped this turn')) ? 'stopped it' : '',
     outcome ? `ended with "${outcome.title}"` : '',

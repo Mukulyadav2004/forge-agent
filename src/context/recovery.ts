@@ -41,6 +41,9 @@ function splitCommand(command: string): Part[] {
 const splitWords = (text: string) => (text.match(/(?:[^\s"']+|"(?:\\.|[^"])*"|'[^']*')+/gu) ?? []).map(word => word.replace(/^(["'])([\s\S]*)\1$/u, '$2'));
 const programName = (word = '') => (word.split(/[\\/]/u).pop() ?? word).replace(/\.(?:exe|cmd|bat)$/iu, '');
 
+/** unittest takes "tests/test_a.py" and "tests.test_a" for the same tests. */
+const asModule = (word: string) => word.endsWith('.py') ? word.slice(0, -3).replace(/^\.\//u, '').replace(/\//gu, '.') : word;
+
 /** The words of a test run with the interpreter named plainly ("python -m unittest tests"), or undefined for any other command. */
 function testWords(text: string): string[] | undefined {
   let words = splitWords(text);
@@ -59,7 +62,7 @@ function testWords(text: string): string[] | undefined {
   if (/^(?:jest|vitest|mocha|ava|tox|nox|nosetests|rspec|phpunit|ctest)$/u.test(program)) return [program, ...rest];
   if (/^(?:python[\d.]*|pypy[\d.]*|py)$/u.test(program)) {
     const module = rest.indexOf('-m') + 1;
-    if (module > 0) return rest[module] === 'pytest' ? ['pytest', ...rest.slice(module + 1)] : /^(?:unittest|nose2?|doctest)$/u.test(rest[module] ?? '') ? ['python', '-m', ...rest.slice(module)] : undefined;
+    if (module > 0) return rest[module] === 'pytest' ? ['pytest', ...rest.slice(module + 1)] : /^(?:unittest|nose2?|doctest)$/u.test(rest[module] ?? '') ? ['python', '-m', ...rest.slice(module).map(asModule)] : undefined;
     const script = rest.find(word => !word.startsWith('-'));
     return script && (isTestFile(script) || (programName(script) === 'manage.py' && rest.includes('test'))) ? ['python', ...rest] : undefined;
   }
@@ -370,7 +373,7 @@ export class RecoveryTracker {
       else if (check.ran !== undefined && (report?.ran ?? 0) < check.ran) doubts.push(`only ${plural(report?.ran ?? 0)} ran, the failing run had ${check.ran}`);
       if (!this.saved.size && this.current.at(-1)?.result === 'failed') doubts.push('no edit was saved since the failure');
     }
-    if (run.changedTests?.length) doubts.push(`${run.changedTests.join(', ')} ${run.changedTests.length === 1 ? 'was' : 'were'} changed by a command, not by an edit you reviewed`);
+    if (run.changedTests?.length) doubts.push(`${run.changedTests.join(', ')} changed outside a reviewed edit`);
     return doubts;
   }
 

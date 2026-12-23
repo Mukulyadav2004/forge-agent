@@ -53,6 +53,7 @@ test('test commands are recognised by the program that runs, not by a word in th
   assert.equal(key('PYTHONPATH=. timeout 60 uv run pytest -x --tb=short'), 'pytest');
   assert.equal(key('node --test --test-reporter=spec test/a.test.mjs'), 'node --test test/a.test.mjs');
   assert.equal(key('pnpm run test:edits'), 'pnpm test:edits');
+  assert.equal(key('python3 -m unittest tests/test_fares.py -v'), key('python -m unittest tests.test_fares'), 'A path and a module name are the same tests.');
   assert.equal(key('npx jest j'), 'jest j');
   assert.equal(key('go test ./...'), 'go test ./...');
   assert.equal(key('python3 tests/test_fares.py'), 'python tests/test_fares.py');
@@ -147,7 +148,7 @@ test('a green run that does not prove the fix is not a pass', () => {
   assert.match(doubt(UNITTEST_FEWER, 'python3 -m unittest tests.test_fares.FareTest.test_five_km'), /not the run that failed; run python3 -m unittest -v again/u);
   assert.match(doubt(UNITTEST_OK, `${T} | tail -4`), /after a pipe/u);
   assert.match(doubt('ok\n'), /the failing run counted 2 tests, this one counts none/u);
-  assert.match(doubt(UNITTEST_OK, T, { changedTests: ['tests/test_fares.py'] }), /tests\/test_fares\.py was changed by a command/u);
+  assert.match(doubt(UNITTEST_OK, T, { changedTests: ['tests/test_fares.py'] }), /tests\/test_fares\.py changed outside a reviewed edit/u);
   assert.equal(after(UNITTEST_ONE, 0, `${T} || true`).attempt.result, 'failed', 'The output says a test failed, whatever the exit code says.');
 });
 
