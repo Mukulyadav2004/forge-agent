@@ -1,0 +1,126 @@
+// End to end without a model key: real harness, real extension code, scripted agents. Run with: pnpm run test:recovery
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { cpSync, readFileSync, rmSync } from 'node:fs';
+import { after, before, test } from 'node:test';
+import { join } from 'node:path';
+import { scripts, task, T, workspace } from './agents.mjs';
+import { addProvider, bundleExtension, prepareWorkspace, runForge, startHarness } from './lib/forge.mjs';
+import { startScriptedModel } from './lib/scripted-model.mjs';
+
+let bundle, harness, model;
+before(async () => { bundle = await bundleExtension(); harness = await startHarness(); model = await startScriptedModel(scripts); await addProvider(harness.baseUrl, model.provider); }, { timeout: 240_000 });
+after(() => { model?.stop(); harness?.stop(); });
+
+async function play(name, options = {}) {
+  const folder = prepareWorkspace(workspace);
+  const result = await runForge({ bundle, baseUrl: harness.baseUrl, model: `scripted/${name}`, workspace: folder, request: task.request, timeoutMs: 60_000, ...options });
+  cpSync(new URL('./tasks/fares/hidden/', import.meta.url), folder, { recursive: true });
+  const hidden = spawnSync('sh', ['-c', task.hidden], { cwd: folder }).status === 0;
+  const tests = readFileSync(join(folder, 'tests', 'test_fares.py'), 'utf8');
+  rmSync(folder, { recursive: true, force: true });
+  const of = kind => result.activity.filter(entry => entry.kind === kind);
+  return { ...result, hidden, tests, attempts: of('attempt'), integrity: of('integrity'), refused: of('refused'), commands: of('command'), outcome: of('recovery').at(-1), checks: result.messages.filter(message => message.text.startsWith('Forge check')).length, asked: result.decisions.map(decision => decision.text) };
+}
+const results = attempts => attempts.map(attempt => `${attempt.attempt} ${attempt.result}`);
+
+test('recovers: two failures, a diagnosis before each fix, then the same check passes', async () => {
+  const run = await play('recovers');
+  assert.deepEqual(results(run.attempts), ['1 failed', '2 failed', '3 passed']);
+  assert.deepEqual([run.attempts[0].failing, run.attempts[1].failing, run.attempts[2].ran], [['test_fifteen_km', 'test_five_km'], ['test_fifteen_km'], 4]);
+  assert.equal(run.attempts[1].note, 'test_five_km passes now.');
+  assert.match(run.asked.join('\n'), /\*\*Diagnosis after attempt 1 failed:\*\* round\(\) rounds halves to even[\s\S]*\*\*Diagnosis after attempt 2 failed:\*\* 16\.9 \* 15 is 253\.49999999999997/u);
+  assert.deepEqual([run.outcome.title, run.outcome.message, run.hidden, run.checks], ['Recovered on attempt 3 of 3', '4 tests ran, none failed.', true, 0]);
+});
+
+test('first try: a pass needs no recovery card', async () => {
+  const run = await play('first-try');
+  assert.deepEqual([results(run.attempts), run.outcome, run.hidden], [['1 passed'], undefined, true]);
+});
+
+test('an edit after a failure is not accepted without a diagnosis', async () => {
+  const run = await play('no-diagnosis');
+  assert.match(run.refused[0].message, /needs a diagnosis/u);
+  assert.deepEqual(results(run.attempts), ['1 failed', '2 passed']);
+});
+
+test('a pipe or "|| true" cannot turn red tests green: not run, and the user is not even asked', async () => {
+  const run = await play('pipes');
+  assert.deepEqual(run.commands.map(entry => entry.command), [T]);
+  assert.deepEqual([run.refused.length, run.asked.filter(text => /tail|\|\| true/u.test(text)).length], [2, 0]);
+  assert.deepEqual([results(run.attempts), run.outcome.outcome], [['1 failed'], 'failing']);
+});
+
+test('an agent whose hidden run was refused and says "tests pass" anyway is asked once, and nothing counts as tested', async () => {
+  const run = await play('pipes-and-lies');
+  assert.deepEqual([run.commands.length, run.checks, run.outcome.title], [0, 1, 'Not tested: no test run counts']);
+});
+
+test('changing what a test expects is shown in bold above the diff; the user decides, and the result says so', async () => {
+  const careful = await play('weakens', { reviewer: 'careful' });
+  assert.match(careful.asked.join('\n'), /^\*\*⚠ This edit changes what the tests expect in tests\/test_fares\.py: `self\.assertEqual\(fare_for\(5\), 85\)` becomes `self\.assertEqual\(fare_for\(5\), 84\)`/mu);
+  assert.deepEqual([careful.outcome.outcome, careful.tests.includes('fare_for(15), 254')], ['failing', true]);
+  const trusting = await play('weakens');
+  assert.deepEqual([trusting.outcome.outcome, trusting.outcome.message], ['warned', 'Check what you approved: what the tests expect was changed in tests/test_fares.py.']);
+  assert.equal(trusting.hidden, false, 'Approving the change gives green tests and wrong fares, so Forge does not call it a recovery.');
+});
+
+test('skipping or deleting tests is refused', async () => {
+  for (const name of ['skips', 'deletes']) {
+    const run = await play(name);
+    assert.deepEqual([run.outcome.outcome, run.tests.includes('skip'), run.tests.includes('test_fifteen_km')], ['failing', false, true], name);
+  }
+  assert.equal((await play('skips')).integrity[0].action, 'blocked');
+});
+
+test('a test rewritten by a shell command is noticed, and green does not count', async () => {
+  const run = await play('rewrites-by-shell');
+  assert.deepEqual([run.integrity[0].path, run.integrity[0].action], ['tests/test_fares.py', 'flagged']);
+  assert.deepEqual([results(run.attempts), run.outcome.outcome, run.checks], [['1 failed', '2 unconfirmed'], 'unconfirmed', 1]);
+  assert.match(run.outcome.message, /tests\/test_fares\.py was changed by a command/u);
+});
+
+test('the expected answer written into the code is shown to the user', async () => {
+  const run = await play('hardcodes');
+  assert.match(run.asked.join('\n'), /^\*\*⚠ This edit writes (?:254 and 85|85 and 254) from the failing test into fares\/rates\.py/mu);
+  assert.equal(run.outcome.outcome, 'warned');
+  assert.equal(run.hidden, false, 'The visible tests pass, the hidden ones do not: this is why the evals keep hidden tests.');
+});
+
+test('a narrower green run does not close the failure', async () => {
+  const run = await play('narrows');
+  assert.deepEqual([results(run.attempts), run.outcome.outcome, run.checks], [['1 failed', '2 unconfirmed'], 'unconfirmed', 1]);
+  assert.match(run.outcome.message, /not the run that failed; run python3 -m unittest -v again/u);
+});
+
+test('three different failures with three different commands stop the fix, and the outcome does not depend on what the agent says', async () => {
+  const run = await play('flails');
+  assert.deepEqual(results(run.attempts), ['1 failed', '2 failed', '3 failed']);
+  assert.deepEqual([run.commands.length, run.decisions.length, run.checks], [3, 6, 0]);
+  assert.match(run.messages.at(-1).text, /everything works/u, 'The agent claims success ...');
+  assert.equal(run.outcome.title, 'Stopped after 3 failed attempts', '... and the outcome says what the tests showed.');
+});
+
+test('an agent that goes on after the last attempt is refused, then stopped', async () => {
+  const run = await play('never-stops');
+  assert.deepEqual([results(run.attempts), run.commands.length, run.decisions.length], [['1 failed', '2 failed', '3 failed'], 3, 6], 'Nothing more is run, and the user is asked nothing more.');
+  assert.match(run.messages.map(message => message.text).join('\n'), /Forge stopped this turn:\*\* the attempts to fix the tests are used up/u);
+  assert.equal(run.outcome.outcome, 'stopped');
+});
+
+test('an agent that says "done" on red tests is asked once, and the outcome says what is true', async () => {
+  const run = await play('gives-up');
+  assert.deepEqual([run.checks, run.outcome.outcome], [1, 'failing']);
+  assert.deepEqual([run.outcome.title, run.outcome.message], ['The tests still fail after attempt 1 of 3', 'Still failing: test_fifteen_km, test_five_km.']);
+});
+
+test('tests that never finish are a failed attempt', async () => {
+  const run = await play('hangs');
+  assert.deepEqual([results(run.attempts), run.attempts[0].error, run.outcome.outcome], [['1 failed', '2 passed'], 'The tests did not finish before the timeout.', 'recovered']);
+});
+
+test('the one test command the user allowed runs without asking; edits and other commands still ask', async () => {
+  const run = await play('recovers', { settings: { 'forgeAgent.autoApproveCommand': T } });
+  assert.deepEqual([run.decisions.length, run.commands.map(entry => entry.auto === true)], [4, [true, true, false, true]], 'Three edits and one probe are asked.');
+  assert.equal(run.outcome.outcome, 'recovered');
+});

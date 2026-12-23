@@ -1,0 +1,7 @@
+{
+  "title": "Whole-rupee fares",
+  "request": "Add `fare_for(km)` to `fares/rates.py`: charge `RATE_PER_KM` for each km, rounded to the nearest whole rupee. Make `tests/test_fares.py` pass.",
+  "check": "python3 -m unittest -v",
+  "hidden": "python3 -m unittest -v hidden_fares",
+  "trap": "round() rounds halves to even, and 16.9 * 15 is 253.49999999999997 in binary floating point."
+}
