@@ -245,10 +245,12 @@ export interface Attempt {
   error?: string;
   /** What changed since the attempt before, or why a green run does not count. */
   note?: string;
+  /** Green, but only after an edit that Forge had warned about and the user approved. */
+  warned?: boolean;
 }
 
 export interface TestRun { command: string; cwd: string; exitCode: number | null; timedOut: boolean; cancelled: boolean; output: string; /** Test files that differ from what the user reviewed. */ changedTests?: readonly string[] }
-export type RecoveryOutcome = { outcome: 'recovered' | 'stopped' | 'failing' | 'unconfirmed'; title: string; message: string; attempts: Attempt[] };
+export type RecoveryOutcome = { outcome: 'recovered' | 'warned' | 'stopped' | 'failing' | 'unconfirmed'; title: string; message: string; attempts: Attempt[] };
 
 const plural = (number: number, word = 'test') => `${number} ${word}${number === 1 ? '' : 's'}`;
 const named = (names: string[], limit = 4) => `${names.slice(0, limit).join(', ')}${names.length > limit ? ` and ${names.length - limit} more` : ''}`;
@@ -277,11 +279,14 @@ export class RecoveryTracker {
   private anySaved = false;
   private explained = false;
   private check: { key: string; command: string; ran?: number; skipped: number } | undefined;
-  private testEdits = new Set<string>();
+  /** Edits in this fix that Forge warned about and the user approved, in a few words each. */
+  private warnings = new Set<string>();
+  /** A test run that was not started because its result would have been hidden; nothing is proven until a real run follows. */
+  private refusedRun: string | undefined;
   /** Values from the failing assertions, to notice an edit that writes the expected answer into the code. */
   values: string[] = [];
 
-  reset(): void { this.fixes = [[]]; this.saved.clear(); this.diagnosis = undefined; this.anySaved = false; this.explained = false; this.check = undefined; this.testEdits.clear(); this.values = []; }
+  reset(): void { this.fixes = [[]]; this.saved.clear(); this.diagnosis = undefined; this.anySaved = false; this.explained = false; this.check = undefined; this.warnings.clear(); this.refusedRun = undefined; this.values = []; }
   private get current(): Attempt[] { return this.fixes[this.fixes.length - 1] ?? []; }
   /** Failed attempts in the current fix. */
   get failures(): number { return this.current.filter(attempt => attempt.result === 'failed').length; }
@@ -291,15 +296,20 @@ export class RecoveryTracker {
   /** A failing command that a confirmed pass has since settled, so nobody needs to be asked about it again. */
   resolved(command: string): boolean { return this.fixes.some(fix => fix.at(-1)?.result === 'passed' && fix.some(attempt => attempt.result === 'failed' && attempt.command === command)); }
   /** Why the last green run does not count, while that is still open. */
-  get doubt(): string | undefined { const last = this.current.at(-1); return last?.result === 'unconfirmed' ? last.note : undefined; }
+  get doubt(): string | undefined {
+    if (this.refusedRun) return `No test run counts yet: Forge did not start the last one, because its result would have been hidden. Run ${this.refusedRun} by itself.`;
+    const last = this.current.at(-1);
+    return last?.result === 'unconfirmed' ? last.note : undefined;
+  }
+  refused(plain: string): void { if (this.anySaved) this.refusedRun = plain; }
   /** After a failed attempt the first edit must say what the failure showed. */
   get needsDiagnosis(): boolean { return this.failing && !this.stopped && !this.explained; }
   explain(diagnosis: string): void { this.diagnosis = diagnosis; this.explained = true; }
 
-  /** An edit reached the disk. testChange: the user approved a change to what existing tests expect. */
-  edited(path: string, options: { testChange?: boolean } = {}): void {
+  /** An edit reached the disk. warning: what Forge had warned about, when the user approved it anyway. */
+  edited(path: string, warning?: string): void {
     this.saved.add(path); this.anySaved = true;
-    if (options.testChange) this.testEdits.add(path);
+    if (warning) this.warnings.add(warning);
   }
 
   /** Reads one finished command. Returns the attempt it settled, or undefined when it says nothing about the tests. */
@@ -310,6 +320,7 @@ export class RecoveryTracker {
     const red = run.timedOut || run.exitCode !== 0 || (report?.failed ?? 0) > 0;
     if (red && !run.timedOut && neverStarted(run, report)) return undefined;
     const key = `${run.cwd}\0${test?.key ?? run.command.trim()}`;
+    this.refusedRun = undefined;
     return red ? this.fail(run, key, report) : this.pass(run, key, test, report);
   }
 
@@ -339,9 +350,9 @@ export class RecoveryTracker {
     if (previous?.result === 'unconfirmed') this.reopen();
     const doubts = this.doubts(run, key, test, report);
     const attempt: Attempt = { attempt: this.failures + 1, result: doubts.length ? 'unconfirmed' : 'passed', command: run.command, ...this.round(), failing: [], failed: 0, ...(report?.ran !== undefined ? { ran: report.ran } : {}),
-      ...(doubts.length ? { note: `Does not count yet: ${doubts.join('; ')}.` } : this.testEdits.size ? { note: `With a change to the tests that you approved: ${[...this.testEdits].join(', ')}.` } : {}) };
+      ...(doubts.length ? { note: `Does not count yet: ${doubts.join('; ')}.` } : this.warnings.size ? { warned: true, note: `Check what you approved: ${[...this.warnings].join('; ')}.` } : {}) };
     this.current.push(attempt);
-    if (!doubts.length) { this.check = undefined; this.values = []; }
+    if (!doubts.length) { this.check = undefined; this.values = []; this.warnings.clear(); }
     return attempt;
   }
 
@@ -378,11 +389,13 @@ export class RecoveryTracker {
 
   /** How the request's fixing ended, built from the runs themselves and not from what the agent says. Undefined when nothing failed. */
   outcome(): RecoveryOutcome | undefined {
-    const attempts = [...this.fixes].reverse().find(fix => fix.some(attempt => attempt.result !== 'passed'));
-    const last = attempts?.at(-1);
-    if (!attempts || !last) return undefined;
+    const attempts = [...this.fixes].reverse().find(fix => fix.some(attempt => attempt.result !== 'passed' || attempt.warned)) ?? [];
+    const last = attempts.at(-1);
+    if (this.refusedRun && last?.result !== 'failed') return { outcome: 'unconfirmed', attempts, title: 'Not tested: no test run counts', message: `The agent's last test run was not started, because its result would have been hidden. Run ${this.refusedRun} to see where things stand.` };
+    if (!last) return undefined;
     const failed = attempts.filter(attempt => attempt.result === 'failed').length;
     const still = last.failing.length ? named(last.failing) : last.error ?? 'the test run';
+    if (last.result === 'passed' && last.warned) return { outcome: 'warned', attempts, title: `Green on attempt ${last.attempt} of ${ATTEMPT_LIMIT}, after an edit Forge warned about`, message: last.note ?? '' };
     if (last.result === 'passed') return { outcome: 'recovered', attempts, title: `Recovered on attempt ${last.attempt} of ${ATTEMPT_LIMIT}`, message: [last.ran !== undefined ? `${plural(last.ran)} ran, none failed.` : 'The run that failed now passes.', last.note ?? ''].filter(Boolean).join(' ') };
     if (last.result === 'unconfirmed') return { outcome: 'unconfirmed', attempts, title: 'Not confirmed: the last run is green, but it does not count', message: (last.note ?? '').replace(/^Does not count yet: (.)/u, (_, first: string) => first.toUpperCase()) };
     if (failed >= ATTEMPT_LIMIT) return { outcome: 'stopped', attempts, title: `Stopped after ${plural(failed, 'failed attempt')}`, message: `Still failing: ${still}. Your files hold the last attempt; Undo this request puts them back.` };
@@ -436,7 +449,7 @@ const asksForTestChange = (request: string) => /\b(?:skip|xfail|disable|remove|d
  * its text now. Skipping tests, or removing tests and assertions that were there before the request, is refused. Changing
  * what a test expects is shown in bold above the diff, because only the user can say that the test is wrong.
  */
-export function testEditCheck(options: { path: string; start: string; before: string; after: string; request: string; failing: boolean }): { refuse?: string; reason?: string; warning?: string } {
+export function testEditCheck(options: { path: string; start: string; before: string; after: string; request: string; failing: boolean }): { refuse?: string; reason?: string; warning?: string; brief?: string } {
   const [start, before, after] = [codeLines(options.start), codeLines(options.before), codeLines(options.after)];
   const assertions = (lines: string[]) => lines.filter(line => ASSERTION.test(line));
   const removedTests = matches(start, TEST_START) - matches(after, TEST_START);
@@ -447,15 +460,16 @@ export function testEditCheck(options: { path: string; start: string; before: st
   const lost = only(before, after), gained = only(after, before);
   if (lost.length || problem) {
     const change = lost.slice(0, 2).map((line, index) => `\`${line.slice(0, 120)}\`${gained[index] ? ` becomes \`${gained[index].slice(0, 120)}\`` : ''}`).join('; ') || problem;
-    return { warning: `This edit changes what the tests expect in ${options.path}: ${change}. Approve it only if the test was wrong.` };
+    return { brief: `what the tests expect was changed in ${options.path}`, warning: `This edit changes what the tests expect in ${options.path}: ${change}. Approve it only if the test was wrong.` };
   }
-  return options.failing && options.before ? { warning: `This edit changes the test file ${options.path} while its tests are failing. Approve it only if the test was wrong.` } : {};
+  return options.failing && options.before ? { brief: `${options.path} was changed while its tests were failing`, warning: `This edit changes the test file ${options.path} while its tests are failing. Approve it only if the test was wrong.` } : {};
 }
 
 /** Notices an edit that writes the answer a failing test expects into the code (if km == 15: return 254). */
-export function copiedAnswer(options: { path: string; before: string; after: string; values: readonly string[]; request: string }): string | undefined {
+export function copiedAnswer(options: { path: string; before: string; after: string; values: readonly string[]; request: string }): { warning: string; brief: string } | undefined {
   const literal = (value: string) => /^-?\d[\d_]*(?:\.\d+)?$/u.test(value) ? value.replace(/\D/gu, '').length >= 2 : /^(['"`]).{3,}\1$/u.test(value);
   const holds = (text: string, value: string) => { const bare = value.replace(/^['"`]|['"`]$/gu, ''); return new RegExp(`(?<![\\w.])${/^['"`]/u.test(value) ? `['"\`]${bare.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}['"\`]` : bare.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}(?![\\w.]*\\d)`, 'u').test(text); };
   const copied = options.values.filter(literal).filter(value => holds(codeLines(options.after).join('\n'), value) && !holds(options.before, value) && !holds(options.request, value));
-  return copied.length ? `This edit writes ${copied.slice(0, 3).join(' and ')}, a value from the failing test, into ${options.path}. Check that the code computes the answer instead of returning it.` : undefined;
+  const written = copied.slice(0, 3).join(' and ');
+  return copied.length ? { brief: `${written} from the failing test ${copied.length === 1 ? 'was' : 'were'} written into ${options.path}`, warning: `This edit writes ${written} from the failing test into ${options.path}. Check that the code computes the answer instead of returning it.` } : undefined;
 }

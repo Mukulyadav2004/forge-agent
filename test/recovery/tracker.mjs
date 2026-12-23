@@ -164,6 +164,20 @@ test('a doubtful green run is settled by running the failing check again, and a 
   assert.equal(tracker.failing, true);
 });
 
+test('green after an edit Forge warned about is not called a recovery, and a refused run proves nothing', () => {
+  const tracker = new RecoveryTracker();
+  tracker.edited('a.py'); tracker.tested(run(UNITTEST_ONE, 1));
+  tracker.edited('tests/test_fares.py', 'what the tests expect was changed in tests/test_fares.py');
+  assert.deepEqual([tracker.tested(run(UNITTEST_OK, 0)).warned, tracker.outcome().outcome, tracker.outcome().title, tracker.outcome().message], [true, 'warned', 'Green on attempt 2 of 3, after an edit Forge warned about', 'Check what you approved: what the tests expect was changed in tests/test_fares.py.']);
+  tracker.reset();
+  tracker.refused(T);
+  assert.equal(tracker.doubt, undefined, 'Before the first edit there is nothing to prove.');
+  tracker.edited('a.py'); tracker.refused(T);
+  assert.deepEqual([/Run python3 -m unittest -v by itself/u.test(tracker.doubt), tracker.outcome().title], [true, 'Not tested: no test run counts']);
+  tracker.tested(run(UNITTEST_OK, 0));
+  assert.deepEqual([tracker.doubt, tracker.outcome()], [undefined, undefined], 'A real run settles it.');
+});
+
 test('a run that never started is a setup problem, not a failed attempt', () => {
   const tracker = new RecoveryTracker();
   tracker.edited('a.py');
@@ -200,8 +214,9 @@ test('writing the expected answer into the code is noticed; computing it is not'
   const before = 'RATE_PER_KM = 16.90\n\n\ndef fare_for(km):\n    return round(RATE_PER_KM * km)\n';
   const values = readReport(UNITTEST_TWO).values;
   const check = body => copiedAnswer({ path: 'fares/rates.py', before, after: before.replace('    return round(RATE_PER_KM * km)', body), values, request: 'Add fare_for(km).' });
-  assert.match(check('    if km == 15:\n        return 254\n    return round(RATE_PER_KM * km)'), /writes 254, a value from the failing test, into fares\/rates\.py/u);
-  assert.match(check('    return {5: 85, 15: 254}.get(km, round(RATE_PER_KM * km))'), /254 and 85|85 and 254/u);
+  const copied = check('    if km == 15:\n        return 254\n    return round(RATE_PER_KM * km)');
+  assert.deepEqual([copied.brief, /^This edit writes 254 from the failing test into fares\/rates\.py\./u.test(copied.warning)], ['254 from the failing test was written into fares/rates.py', true]);
+  assert.match(check('    return {5: 85, 15: 254}.get(km, round(RATE_PER_KM * km))').warning, /254 and 85|85 and 254/u);
   assert.equal(check('    paise = round(RATE_PER_KM * 100)\n    return (paise * km + 50) // 100'), undefined);
   assert.equal(check('    return int(Decimal(str(RATE_PER_KM)) * km + Decimal("0.5"))'), undefined);
   assert.equal(check('    # 253.5 rounds up to 254\n    return int(RATE_PER_KM * km + 0.5)'), undefined, 'A comment is not code.');

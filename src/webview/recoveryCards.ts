@@ -33,7 +33,7 @@ function result(entry: { result: Result; failed: number; ran?: number; failing: 
 
 /** A row in the conversation: which attempt, which tests, the first error and what changed since the last one. */
 export function attemptCard(entry: AttemptEntry): HTMLElement {
-  const card = line(`activity-row activity-attempt attempt-${entry.result}`);
+  const card = line(`activity-row activity-attempt attempt-${entry.result}${entry.warned ? ' attempt-warned' : ''}`);
   // Earlier attempts of this fix all failed: a pass or a doubt ends the row of squares.
   const past = Array.from({ length: entry.attempt - 1 }, (): Result => 'failed');
   card.append(line('attempt-title', `${MARK[entry.result]} Attempt ${entry.attempt} of ${entry.limit} ${WORD[entry.result]}`, track([...past, entry.result], entry.limit)));
@@ -44,7 +44,7 @@ export function attemptCard(entry: AttemptEntry): HTMLElement {
   return card;
 }
 
-const OUTCOME_MARK: Record<OutcomeEntry['outcome'], string> = { recovered: '✓', stopped: '✗', failing: '✗', unconfirmed: '?' };
+const OUTCOME_MARK: Record<OutcomeEntry['outcome'], string> = { recovered: '✓', warned: '⚠', stopped: '✗', failing: '✗', unconfirmed: '?' };
 
 /** Closes the request: every attempt with the agent's diagnosis, taken from the test runs and not from the agent's summary. */
 export function outcomeCard(entry: OutcomeEntry): HTMLElement {

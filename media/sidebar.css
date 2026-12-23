@@ -140,7 +140,7 @@ summary { cursor: pointer; color: var(--vscode-descriptionForeground); }
 /* Failed tests: one card per attempt and one for how the fixing ended. Larger than the other rows, because this is what the user must not miss. */
 .activity-card.activity-attempt, .activity-card.activity-recovery { --attempt-colour: var(--vscode-testing-iconFailed, var(--vscode-errorForeground)); padding: 0.5rem 0.625rem; border-left: 0.25rem solid var(--attempt-colour); font-size: var(--vscode-font-size, 0.8125rem); }
 .activity-attempt.attempt-passed, .activity-recovery.recovery-recovered, .recovery-steps .attempt-passed, .attempt-square.attempt-passed { --attempt-colour: var(--vscode-testing-iconPassed, #73c991); }
-.activity-attempt.attempt-unconfirmed, .activity-recovery.recovery-unconfirmed, .recovery-steps .attempt-unconfirmed, .attempt-square.attempt-unconfirmed { --attempt-colour: var(--vscode-editorWarning-foreground, #cca700); }
+.activity-attempt.attempt-unconfirmed, .activity-attempt.attempt-warned, .activity-recovery.recovery-unconfirmed, .activity-recovery.recovery-warned, .recovery-steps .attempt-unconfirmed, .attempt-square.attempt-unconfirmed { --attempt-colour: var(--vscode-editorWarning-foreground, #cca700); }
 .recovery-steps .attempt-failed, .attempt-square.attempt-failed { --attempt-colour: var(--vscode-testing-iconFailed, var(--vscode-errorForeground)); }
 .attempt-title, .recovery-title { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; font-weight: 700; color: var(--attempt-colour); }
 .attempt-track { display: inline-flex; gap: 0.1875rem; flex-shrink: 0; }

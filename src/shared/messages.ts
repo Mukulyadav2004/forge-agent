@@ -77,7 +77,7 @@ function isAttempt(value: unknown): value is Attempt {
   const texts = (list: unknown) => Array.isArray(list) && list.length <= 100 && list.every(item => typeof item === 'string');
   return isRecord(value) && Number.isSafeInteger(value.attempt) && Number.isSafeInteger(value.failed) && (value.ran === undefined || Number.isSafeInteger(value.ran))
     && (value.result === 'failed' || value.result === 'passed' || value.result === 'unconfirmed') && typeof value.command === 'string' && texts(value.files) && texts(value.failing)
-    && [value.diagnosis, value.error, value.note].every(item => item === undefined || typeof item === 'string');
+    && (value.warned === undefined || typeof value.warned === 'boolean') && [value.diagnosis, value.error, value.note].every(item => item === undefined || typeof item === 'string');
 }
 
 function isActivityEntry(value: unknown): value is ActivityEntry {
@@ -95,7 +95,7 @@ function isActivityEntry(value: unknown): value is ActivityEntry {
     case 'command': return text('command') && text('cwd') && (value.exitCode === null || count('exitCode')) && typeof value.timedOut === 'boolean' && typeof value.cancelled === 'boolean' && count('durationMs') && (value.auto === undefined || typeof value.auto === 'boolean');
     case 'attempt': return count('limit') && isAttempt(value);
     case 'integrity': return (value.action === 'blocked' || value.action === 'flagged') && text('path') && text('message');
-    case 'recovery': return count('limit') && ['recovered', 'stopped', 'failing', 'unconfirmed'].includes(String(value.outcome)) && text('title') && text('message') && Array.isArray(value.attempts) && value.attempts.length <= 20 && value.attempts.every(isAttempt);
+    case 'recovery': return count('limit') && ['recovered', 'warned', 'stopped', 'failing', 'unconfirmed'].includes(String(value.outcome)) && text('title') && text('message') && Array.isArray(value.attempts) && value.attempts.length <= 20 && value.attempts.every(isAttempt);
     case 'context': return text('path') && count('startLine') && count('endLine');
     case 'refused': return text('tool') && text('message');
     case 'plan': return (value.stage === 'start' || value.stage === 'end') && Array.isArray(value.items) && value.items.length <= 12 && value.items.every(isPlanRow) && (value.lastCommand === undefined || (text('lastCommand') && String(value.lastCommand).length <= 300));

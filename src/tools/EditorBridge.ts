@@ -223,22 +223,22 @@ export class EditorBridge implements vscode.Disposable {
   }
   /**
    * The rules for an edit while tests are failing: none after the last attempt, a diagnosis first, and nothing that only
-   * makes the tests look green. Returns a warning for the user; throws when the edit is refused.
+   * makes the tests look green. Returns a warning for the user, long and in brief; throws when the edit is refused.
    */
-  private fixRules(options: { path: string; before: string; after: string; diagnosis?: string }): string | undefined {
+  private fixRules(options: { path: string; before: string; after: string; diagnosis?: string }): { warning?: string; brief?: string } {
     if (this.recovery.stopped) throw new RuleRefusal(STOPPED);
     const path = normalize(options.path).replace(/^\.\//u, '');
     const { failing } = this.recovery;
-    let warning: string | undefined;
+    let found: { warning?: string; brief?: string } = {};
     if (isTestFile(path) && !isDocumentPath(path)) {
       const checked = testEditCheck({ path, start: this.textAtStart.get(path) ?? options.before, before: options.before, after: options.after, request: this.requestText, failing });
       if (checked.refuse) { this.activityEvents.fire({ kind: 'integrity', action: 'blocked', path, message: `The agent's edit was refused, because ${checked.reason}: the tests could pass without the code being right.` }); throw new RuleRefusal(checked.refuse); }
-      warning = checked.warning;
-    } else if (failing && isTestSetup(path)) warning = `This edit changes ${path}, which decides how the tests run, while the tests are failing. Check that it does not hide a failure.`;
-    else if (failing) warning = copiedAnswer({ path, before: options.before, after: options.after, values: this.recovery.values, request: this.requestText });
+      found = checked;
+    } else if (failing && isTestSetup(path)) found = { brief: `${path}, which decides how the tests run, was changed`, warning: `This edit changes ${path}, which decides how the tests run, while the tests are failing. Check that it does not hide a failure.` };
+    else if (failing) found = copiedAnswer({ path, before: options.before, after: options.after, values: this.recovery.values, request: this.requestText }) ?? {};
     if (this.recovery.needsDiagnosis && (options.diagnosis?.trim().length ?? 0) < DIAGNOSIS_CHARACTERS) throw new RuleRefusal('The tests failed after your last edit, so this edit needs a diagnosis: one sentence on what the failure showed and what this edit changes. Send the same call again with the diagnosis argument.');
-    if (warning) this.activityEvents.fire({ kind: 'integrity', action: 'flagged', path, message: warning });
-    return warning;
+    if (found.warning) this.activityEvents.fire({ kind: 'integrity', action: 'flagged', path, message: found.warning });
+    return found;
   }
   /** The user's one test command that runs without asking (forgeAgent.autoApproveCommand): the exact text, at the workspace root, and only a real test run. */
   private autoApproved(command: string, cwd: string): boolean {
@@ -262,6 +262,8 @@ export class EditorBridge implements vscode.Disposable {
     try { input = JSON.parse(argumentsJson); } catch { /* compared as text */ }
     const verdict = this.guard.call(name, input);
     const outcome = this.guard.outcome(false, reason);
+    const command = name === 'run_command' && typeof (input as { command?: unknown } | null)?.command === 'string' ? (input as { command: string }).command : '';
+    if (hiddenResult(command)) this.recovery.refused(testCommand(command)?.plain ?? command);
     // After the last attempt one refused call is an answer; a second one means the agent is not going to stop by itself.
     const ignored = this.recovery.stopped && ++this.refusedAfterStop >= 2 ? 'the attempts to fix the tests are used up, and the agent went on trying to edit or run commands.' : undefined;
     const stop = ignored ?? verdict.stop ?? outcome.stop;
@@ -420,7 +422,7 @@ export class EditorBridge implements vscode.Disposable {
     return `File: ${path} (${label}), lines ${start}-${last}, base_revision ${revision}.${more}\n${output.join('\n')}`;
   }
   /** Checks and stages one propose_edit call; nothing is written. Used by the tool and when an edit waits for approval. */
-  private async stageProposal(input: ProposeInput): Promise<{ id: string; combined: boolean; replaced: string[]; detail: string; ignored: string[]; warning?: string }> {
+  private async stageProposal(input: ProposeInput): Promise<{ id: string; combined: boolean; replaced: string[]; detail: string; ignored: string[]; warning?: string; brief?: string }> {
     const { path, base_revision, new_text, explanation, old_text, start_line, end_line, insert_line } = input;
     await this.assertFile(path);
     if (this.editScope !== undefined && normalize(path).replace(/^\.\//u, '') !== this.editScope) throw new Error(`This request is limited to ${this.editScope}, the file the user selected. Do not stage changes to other files; mention any other change you think is needed in your reply instead.`);
@@ -449,11 +451,12 @@ export class EditorBridge implements vscode.Disposable {
     } else if (old_text === undefined && revision === undefined && this.unreadLines(path, current.file.text) === 0) revision = current.revision;
     const outside = this.untouchedCodeCheck(path, current.file.text, input);
     const after = this.editScope === undefined ? previewEdit(current.file.text, input) : undefined;
-    const warning = (after === undefined ? undefined : this.fixRules({ path, before: current.file.text, after, ...(input.diagnosis ? { diagnosis: input.diagnosis } : {}) })) ?? outside;
+    const found = after === undefined ? {} : this.fixRules({ path, before: current.file.text, after, ...(input.diagnosis ? { diagnosis: input.diagnosis } : {}) });
+    const warning = found.warning ?? outside;
     const { id, combined, replaced } = await this.options.edits.stageEdit({ path, revision, text: new_text, explanation, range, oldText: old_text, insertLine: old_text === undefined ? insert_line : undefined });
     if (input.diagnosis && this.recovery.needsDiagnosis) this.recovery.explain(input.diagnosis.trim());
     const detail = old_text !== undefined ? 'replace matched text' : range ? `lines ${range.startLine}–${range.endLine}` : insert_line !== undefined ? `insert at line ${insert_line}` : 'whole file';
-    return { id, combined, replaced, detail, ignored, ...(warning ? { warning } : {}) };
+    return { id, combined, replaced, detail, ignored, ...(warning ? { warning } : {}), ...(found.brief ? { brief: found.brief } : {}) };
   }
   /**
    * Code the request did not ask to touch: refuse an edit that deletes definitions which existed when the request
@@ -470,7 +473,7 @@ export class EditorBridge implements vscode.Disposable {
     return found.inside.length ? `This edit removes ${found.inside.slice(0, 5).map(item => `${item.lines} line(s) inside ${item.name}`).join(', ')}, which the request does not mention. Check that this is intended.` : undefined;
   }
   /** Edits staged while TrueForge waits for the user's approval, by call; and the results the following tool calls return. */
-  private readonly awaitingReview = new Map<string, { path: string; warning?: string }>();
+  private readonly awaitingReview = new Map<string, { path: string; warning?: string; brief?: string }>();
   private readonly reviewed = new Map<string, { message: string; saved: number; rejected: number; revision?: string; error?: string; problems?: number }>();
   /** How long a save waits for VS Code to re-check the file; a language server usually answers within a second. */
   private static readonly DIAGNOSTICS_WAIT_MS = 2500;
@@ -484,17 +487,17 @@ export class EditorBridge implements vscode.Disposable {
     let parsed: unknown;
     try { parsed = JSON.parse(argumentsJson); } catch { return { status: 'invalid', byRule: false, message: `The ${name} arguments could not be read. Send the call again with valid arguments.` }; }
     try {
-      let key: string, path: string, explanation: string, detail: string, id: string, warning: string | undefined;
+      let key: string, path: string, explanation: string, detail: string, id: string, warning: string | undefined, brief: string | undefined;
       if (name === 'write_file') {
         const input = WriteInputSchema.parse(parsed);
-        ({ id, warning } = await this.stageWrite(input));
+        ({ id, warning, brief } = await this.stageWrite(input));
         [key, path, explanation, detail] = [writeKey(input), input.path, input.explanation, 'new file'];
       } else {
         const input = ProposeInputSchema.parse(parsed);
         const staged = await this.stageProposal(input);
-        [key, path, explanation, detail, id, warning] = [editKey(input), input.path, input.explanation, staged.detail, staged.id, staged.warning];
+        [key, path, explanation, detail, id, warning, brief] = [editKey(input), input.path, input.explanation, staged.detail, staged.id, staged.warning, staged.brief];
       }
-      this.awaitingReview.set(key, { path, ...(warning ? { warning } : {}) });
+      this.awaitingReview.set(key, { path, ...(warning ? { warning } : {}), ...(brief ? { brief } : {}) });
       this.activityEvents.fire({ kind: 'propose', path, detail: `${detail} · waiting for your review`, reason: explanation.slice(0, 300) });
       await this.options.edits.preview(id).catch(() => undefined);
       const failedAttempt = this.recovery.failing ? this.recovery.failures : 0;
@@ -506,14 +509,14 @@ export class EditorBridge implements vscode.Disposable {
     }
   }
   /** Checks and stages one new file; nothing is written. */
-  private async stageWrite(input: WriteInput): Promise<{ id: string; warning: string | undefined }> {
+  private async stageWrite(input: WriteInput): Promise<{ id: string; warning?: string; brief?: string }> {
     if (this.editScope !== undefined) throw new Error(`This request is limited to ${this.editScope}, the file the user selected. Do not create files; mention any other change you think is needed in your reply instead.`);
     const placeholder = placeholderLine(input.content, '');
     if (placeholder) throw new Error(`Line ${placeholder.line} of content stands in for code that was left out: "${placeholder.text}". Write the complete file.`);
-    const warning = this.fixRules({ path: input.path, before: '', after: input.content, ...(input.diagnosis ? { diagnosis: input.diagnosis } : {}) });
+    const found = this.fixRules({ path: input.path, before: '', after: input.content, ...(input.diagnosis ? { diagnosis: input.diagnosis } : {}) });
     const { id } = await this.options.edits.stageCreate({ path: input.path, text: input.content, explanation: input.explanation });
     if (input.diagnosis && this.recovery.needsDiagnosis) this.recovery.explain(input.diagnosis.trim());
-    return { id, warning };
+    return { id, ...(found.warning ? { warning: found.warning } : {}), ...(found.brief ? { brief: found.brief } : {}) };
   }
   /**
    * Save-on-approve, step 2: Approve saves every hunk the user did not reject (guarded apply, undoable); Deny rejects them.
@@ -548,7 +551,7 @@ export class EditorBridge implements vscode.Disposable {
     await rechecked;
     const afterSave = new Map<string, { revision?: string; excerpt: string; firstLine?: number; problems: Problem[]; text?: string }>();
     let shown: { path: string; line: number } | undefined;
-    for (const [key, { path, warning }] of waiting) {
+    for (const [key, { path, warning, brief }] of waiting) {
       if (this.reviewed.has(key)) continue;
       const hunks = latest(path)?.hunks ?? [];
       const saved = hunks.filter(hunk => hunk.status === 'applied').length;
@@ -580,7 +583,7 @@ export class EditorBridge implements vscode.Disposable {
         // The user approved this text, so for a test file it is now the version a command must not change.
         const onDisk = isTestSource(clean) ? await this.readDisk(clean) : undefined;
         if (onDisk !== undefined) { this.testTexts?.set(clean, onDisk); this.reportedTests.delete(clean); }
-        this.recovery.edited(clean, { testChange: isTestFile(clean) && warning !== undefined });
+        this.recovery.edited(clean, brief);
         // Tests that passed before this save did not run the saved code.
         if (this.lastCommand?.exitCode === 0) this.lastCommand.savedAfter = clean;
       }
