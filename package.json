@@ -112,6 +112,12 @@
           "minimum": 0,
           "description": "Input tokens at which TrueForge compacts the conversation. 0 uses TrueForge's default: 80% of the configured model's context window (50,000 tokens if unknown). A low fixed value, such as 40000, makes compaction happen in shorter tasks."
         },
+        "forgeAgent.autoApproveCommand": {
+          "type": "string",
+          "default": "",
+          "scope": "application",
+          "markdownDescription": "Optional: one exact test command that runs without asking, for example `python3 -m unittest -v`. Only this text, only at the workspace root, and only when it is a plain test run; every edit still waits for your review. Set it in your user settings (a workspace cannot set it)."
+        },
         "forgeAgent.reasoningEffort": {
           "type": "string",
           "enum": [

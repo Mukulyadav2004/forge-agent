@@ -137,6 +137,25 @@ summary { cursor: pointer; color: var(--vscode-descriptionForeground); }
 .activity-card { padding: 0.375rem 0.5rem; font-size: 0.75rem; border-radius: 0.25rem; border-left: 0.1875rem solid var(--vscode-panel-border); background: var(--vscode-textCodeBlock-background); }
 .activity-card.activity-propose { border-left-color: var(--vscode-gitDecoration-addedResourceForeground, currentColor); }
 .activity-card.activity-failed { border-left-color: var(--vscode-errorForeground); }
+/* Failed tests: one card per attempt and one for how the fixing ended. Larger than the other rows, because this is what the user must not miss. */
+.activity-card.activity-attempt, .activity-card.activity-recovery { --attempt-colour: var(--vscode-testing-iconFailed, var(--vscode-errorForeground)); padding: 0.5rem 0.625rem; border-left: 0.25rem solid var(--attempt-colour); font-size: var(--vscode-font-size, 0.8125rem); }
+.activity-attempt.attempt-passed, .activity-recovery.recovery-recovered, .recovery-steps .attempt-passed, .attempt-square.attempt-passed { --attempt-colour: var(--vscode-testing-iconPassed, #73c991); }
+.activity-attempt.attempt-unconfirmed, .activity-recovery.recovery-unconfirmed, .recovery-steps .attempt-unconfirmed, .attempt-square.attempt-unconfirmed { --attempt-colour: var(--vscode-editorWarning-foreground, #cca700); }
+.recovery-steps .attempt-failed, .attempt-square.attempt-failed { --attempt-colour: var(--vscode-testing-iconFailed, var(--vscode-errorForeground)); }
+.attempt-title, .recovery-title { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; font-weight: 700; color: var(--attempt-colour); }
+.attempt-track { display: inline-flex; gap: 0.1875rem; flex-shrink: 0; }
+.attempt-square { width: 0.625rem; height: 0.625rem; box-sizing: border-box; border-radius: 0.125rem; border: 0.0625rem solid var(--attempt-colour, var(--vscode-descriptionForeground)); background: var(--attempt-colour, transparent); }
+/* An attempt not used yet: an empty square (the card's own colour would otherwise be inherited). */
+.attempt-square.attempt-open { background: transparent; border-color: var(--vscode-descriptionForeground); }
+.attempt-tests, .recovery-message { overflow-wrap: anywhere; }
+.attempt-error { margin: 0.125rem 0; font-family: var(--vscode-editor-font-family, monospace); font-weight: 600; overflow-wrap: anywhere; }
+.attempt-note { overflow-wrap: anywhere; }
+.attempt-files { color: var(--vscode-descriptionForeground); font-size: 0.75rem; overflow-wrap: anywhere; }
+.recovery-steps { margin: 0.375rem 0; padding-left: 1.25rem; }
+.recovery-steps li { margin: 0.25rem 0; overflow-wrap: anywhere; }
+.recovery-steps li::marker { font-weight: 700; }
+.recovery-diagnosis { font-style: italic; }
+.recovery-result { color: var(--attempt-colour); font-size: 0.75rem; }
 .plan-items { margin: 0.25rem 0 0; padding-left: 0.5rem; list-style: none; }
 .plan-item { overflow-wrap: anywhere; }
 .plan-item.plan-open { color: var(--vscode-errorForeground); }

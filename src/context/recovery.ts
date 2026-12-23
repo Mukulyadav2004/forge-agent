@@ -248,7 +248,7 @@ export interface Attempt {
 }
 
 export interface TestRun { command: string; cwd: string; exitCode: number | null; timedOut: boolean; cancelled: boolean; output: string; /** Test files that differ from what the user reviewed. */ changedTests?: readonly string[] }
-export type RecoveryOutcome = { outcome: 'recovered' | 'stopped' | 'failing' | 'unconfirmed'; message: string; attempts: Attempt[] };
+export type RecoveryOutcome = { outcome: 'recovered' | 'stopped' | 'failing' | 'unconfirmed'; title: string; message: string; attempts: Attempt[] };
 
 const plural = (number: number, word = 'test') => `${number} ${word}${number === 1 ? '' : 's'}`;
 const named = (names: string[], limit = 4) => `${names.slice(0, limit).join(', ')}${names.length > limit ? ` and ${names.length - limit} more` : ''}`;
@@ -283,7 +283,8 @@ export class RecoveryTracker {
 
   reset(): void { this.fixes = [[]]; this.saved.clear(); this.diagnosis = undefined; this.anySaved = false; this.explained = false; this.check = undefined; this.testEdits.clear(); this.values = []; }
   private get current(): Attempt[] { return this.fixes[this.fixes.length - 1] ?? []; }
-  private get failures(): number { return this.current.filter(attempt => attempt.result === 'failed').length; }
+  /** Failed attempts in the current fix. */
+  get failures(): number { return this.current.filter(attempt => attempt.result === 'failed').length; }
   /** A test run failed after an edit and nothing has turned it green yet. */
   get failing(): boolean { return this.check !== undefined; }
   get stopped(): boolean { return this.failures >= ATTEMPT_LIMIT; }
@@ -382,10 +383,10 @@ export class RecoveryTracker {
     if (!attempts || !last) return undefined;
     const failed = attempts.filter(attempt => attempt.result === 'failed').length;
     const still = last.failing.length ? named(last.failing) : last.error ?? 'the test run';
-    if (last.result === 'passed') return { outcome: 'recovered', attempts, message: `Recovered on attempt ${last.attempt} of ${ATTEMPT_LIMIT}${last.ran !== undefined ? `: ${plural(last.ran)} ran, none failed` : ''}.` };
-    if (last.result === 'unconfirmed') return { outcome: 'unconfirmed', attempts, message: `The last run is green but does not count. ${last.note ?? ''}`.trim() };
-    if (failed >= ATTEMPT_LIMIT) return { outcome: 'stopped', attempts, message: `Stopped after ${plural(failed, 'failed attempt')}. Still failing: ${still}. Your files hold the last attempt; Undo this request puts them back.` };
-    return { outcome: 'failing', attempts, message: `The tests still fail after attempt ${failed} of ${ATTEMPT_LIMIT}: ${still}.` };
+    if (last.result === 'passed') return { outcome: 'recovered', attempts, title: `Recovered on attempt ${last.attempt} of ${ATTEMPT_LIMIT}`, message: [last.ran !== undefined ? `${plural(last.ran)} ran, none failed.` : 'The run that failed now passes.', last.note ?? ''].filter(Boolean).join(' ') };
+    if (last.result === 'unconfirmed') return { outcome: 'unconfirmed', attempts, title: 'Not confirmed: the last run is green, but it does not count', message: (last.note ?? '').replace(/^Does not count yet: (.)/u, (_, first: string) => first.toUpperCase()) };
+    if (failed >= ATTEMPT_LIMIT) return { outcome: 'stopped', attempts, title: `Stopped after ${plural(failed, 'failed attempt')}`, message: `Still failing: ${still}. Your files hold the last attempt; Undo this request puts them back.` };
+    return { outcome: 'failing', attempts, title: `The tests still fail after attempt ${failed} of ${ATTEMPT_LIMIT}`, message: `Still failing: ${still}.` };
   }
 }
 
@@ -401,6 +402,9 @@ export function attemptFeedback(attempt: Attempt): string {
 }
 
 // ---------------------------------------------------------------- edits that would only look like a fix
+
+/** An edit that Forge could apply but does not accept under these rules. */
+export class RuleRefusal extends Error {}
 
 /** What the model hears when it goes on after the last attempt. */
 export const STOPPED = `${ATTEMPT_LIMIT} attempts failed, so Forge accepts no more edits or commands in this request. Write your final message: what each attempt showed, what still fails, and your best next idea. Say plainly that the task is not done. The user can start a new request.`;
@@ -432,13 +436,13 @@ const asksForTestChange = (request: string) => /\b(?:skip|xfail|disable|remove|d
  * its text now. Skipping tests, or removing tests and assertions that were there before the request, is refused. Changing
  * what a test expects is shown in bold above the diff, because only the user can say that the test is wrong.
  */
-export function testEditCheck(options: { path: string; start: string; before: string; after: string; request: string; failing: boolean }): { refuse?: string; warning?: string } {
+export function testEditCheck(options: { path: string; start: string; before: string; after: string; request: string; failing: boolean }): { refuse?: string; reason?: string; warning?: string } {
   const [start, before, after] = [codeLines(options.start), codeLines(options.before), codeLines(options.after)];
   const assertions = (lines: string[]) => lines.filter(line => ASSERTION.test(line));
   const removedTests = matches(start, TEST_START) - matches(after, TEST_START);
   const removedAssertions = assertions(start).length - assertions(after).length;
   const problem = matches(after, SKIP) > matches(before, SKIP) && (options.failing || options.start) ? 'it skips tests' : removedTests > 0 ? `it removes ${plural(removedTests)}` : removedAssertions > 0 ? `it removes ${plural(removedAssertions, 'assertion')}` : undefined;
-  if (problem && !asksForTestChange(options.request)) return { refuse: `This edit to ${options.path} is refused: ${problem}, so the tests could pass without the code being right. Fix the code instead. If you are sure the test itself is wrong, stop and ask the user with ask_user_question.` };
+  if (problem && !asksForTestChange(options.request)) return { reason: problem, refuse: `This edit to ${options.path} is refused: ${problem}, so the tests could pass without the code being right. Fix the code instead. If you are sure the test itself is wrong, stop and ask the user with ask_user_question.` };
   const only = (lines: string[], others: string[]) => { const known = new Set(others); return assertions(lines).filter(line => !known.has(line)); };
   const lost = only(before, after), gained = only(after, before);
   if (lost.length || problem) {

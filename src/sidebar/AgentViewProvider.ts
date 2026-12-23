@@ -84,7 +84,7 @@ export class AgentViewProvider implements vscode.WebviewViewProvider, vscode.Dis
       resolveMentions: (text: string) => Promise<string>;
       projectOverview: () => Promise<string>;
       projectInstructions: () => Promise<string>;
-      prepareEdit: (name: 'propose_edit' | 'write_file', argumentsJson: string) => Promise<{ status: 'review'; warning?: string } | { status: 'stage' } | { status: 'invalid'; message: string }>;
+      prepareEdit: (name: 'propose_edit' | 'write_file', argumentsJson: string) => Promise<{ status: 'review'; warning?: string; failedAttempt?: number } | { status: 'stage' } | { status: 'invalid'; message: string; byRule: boolean }>;
       settleEdits: (allow: boolean) => Promise<void>;
       /** Starts a fresh context budget for a new user request; `scope` limits staged edits to one file (Edit Selection). */
       beginRequest: (scope?: string, requestText?: string) => void;
@@ -93,6 +93,12 @@ export class AgentViewProvider implements vscode.WebviewViewProvider, vscode.Dis
       lastCommandResult: () => { command: string; exitCode: number | null; savedAfter?: string } | undefined;
       failingCommands: () => Array<{ command: string; exitCode: number | null }>;
       commandsLeft: () => number;
+      /** Refuses a command, runs it (the user's own test command) or leaves it to the user, before anyone is asked. */
+      decideCommand: (argumentsJson: string) => { status: 'ask' | 'allow' } | { status: 'deny'; reason: string };
+      /** Shows how fixing the failing tests ended, if any failed. */
+      finishRecovery: () => void;
+      /** Whether the attempts are used up, and why the last green test run does not count. */
+      recovery: () => { stopped: boolean; doubt: string | undefined };
       guardDeny: (name: string, argumentsJson: string, reason: string) => string;
       edits: EditService;
     },
@@ -443,6 +449,17 @@ ${selectedText}`;
    * When every waiting approval was decided without the user (Edit Selection or an invalid call), the turn resumes at once.
    */
   private async prepareApprovals(chat: HeldChat): Promise<void> {
+    // Commands Forge decides by itself: a test run whose result would be hidden, anything after the last attempt, or the
+    // one test command the user allowed in the settings.
+    for (const item of chat.approvals) {
+      const call = this.approvalCalls.get(item.toolCallId);
+      if (call?.name !== 'run_command' || this.presetDecisions.has(item.toolCallId)) continue;
+      const decision = this.actions.decideCommand(call.arguments);
+      if (decision.status === 'allow') this.presetDecisions.set(item.toolCallId, { status: 'allow' });
+      if (decision.status !== 'deny') continue;
+      this.recordActivity({ kind: 'refused', tool: 'run_command', message: decision.reason.slice(0, 300) });
+      this.presetDecisions.set(item.toolCallId, { status: 'deny', reason: this.actions.guardDeny('run_command', call.arguments, decision.reason) });
+    }
     // Commands beyond the per-request limit would only be refused after your approval: deny them without asking.
     let commandsLeft = this.actions.commandsLeft();
     for (const item of chat.approvals) {
@@ -456,11 +473,11 @@ ${selectedText}`;
       if ((call?.name !== 'propose_edit' && call?.name !== 'write_file') || this.presetDecisions.has(item.toolCallId)) continue;
       const prepared = await this.actions.prepareEdit(call.name, call.arguments);
       if (prepared.status === 'stage') this.presetDecisions.set(item.toolCallId, { status: 'allow' });
-      else if (prepared.status === 'invalid') this.presetDecisions.set(item.toolCallId, { status: 'deny', reason: this.actions.guardDeny(call.name, call.arguments, `The editor could not build this edit, so it was not shown to the user: ${prepared.message}`) });
+      else if (prepared.status === 'invalid') this.presetDecisions.set(item.toolCallId, { status: 'deny', reason: this.actions.guardDeny(call.name, call.arguments, prepared.byRule ? prepared.message : `The editor could not build this edit, so it was not shown to the user: ${prepared.message}`) });
       else {
         this.presetDecisions.set(item.toolCallId, null);
-        // A warning from Forge's untouched-code check comes first, so the reviewer reads it before the diff.
-        chat.messages.push({ id: randomUUID(), role: 'assistant', text: `${prepared.warning ? `**⚠ ${prepared.warning}**\n\n` : ''}${describeApproval(call, { saveOnApprove: true })}` });
+        // A warning (code outside the request, a changed test, a copied answer) comes first, so the reviewer reads it before the diff.
+        chat.messages.push({ id: randomUUID(), role: 'assistant', text: `${prepared.warning ? `**⚠ ${prepared.warning}**\n\n` : ''}${describeApproval(call, { saveOnApprove: true, ...(prepared.failedAttempt ? { failedAttempt: prepared.failedAttempt } : {}) })}` });
       }
     }
     if (chat.approvals.length && chat.approvals.every(item => this.presetDecisions.get(item.toolCallId))) this.queueDecision(chat, true);
@@ -518,12 +535,16 @@ ${selectedText}`;
   }
   /** Why the end-of-turn check is needed: open requirements of the plan, or a last command that failed. */
   private checkReasons(): string[] {
+    // After the last attempt the agent may not edit or run anything, so asking it to go on would only waste a turn.
+    const { stopped, doubt } = this.actions.recovery();
+    if (stopped) return [];
     const open = this.actions.openRequirements();
     const last = this.actions.lastCommandResult();
     const failing = this.actions.failingCommands();
     return [
       open.length ? `These requirements from your plan have no change yet: ${open.map(item => `"${item.quote}" (planned: ${item.file})`).join('; ')}. Do them now, or call plan_task again with a skip_reason that says plainly why not.` : '',
       failing.length ? `${failing.length === 1 ? 'This command' : 'These commands'} failed and ${failing.length === 1 ? 'was' : 'were'} not run again successfully: ${failing.slice(0, 5).map(item => `${item.command.slice(0, 160)} (exit ${item.exitCode ?? 'signal'})`).join('; ')}. A different or narrower command passing does not show ${failing.length === 1 ? 'it passes' : 'they pass'}. Fix the cause and run ${failing.length === 1 ? 'it' : 'them'} again, or say plainly in your summary which still fail.` : '',
+      doubt ? `The last test run is green, but it is not a pass. ${doubt} Resolve that, or say plainly in your summary that the fix is not confirmed.` : '',
       last?.exitCode === 0 && last.savedAfter ? `${last.savedAfter} was saved after the last passing command (${last.command.slice(0, 160)}), so that run did not test it. Run the tests again before you summarize.` : '',
     ].filter(Boolean);
   }
@@ -552,6 +573,7 @@ ${selectedText}`;
       if (saved.length) chat.messages.push({ id: randomUUID(), role: 'assistant', text: `**Cancelled.** Files you approved earlier in this request stay saved: ${saved.map(path => `\`${path}\``).join(', ')}. Click **Undo this request** in Review changes to restore them; nothing else was written.` });
     }
     catch { chat.status = "Could not confirm cancellation. Check the local TrueForge server."; }
+    if (!this.owner) this.actions.finishRecovery(); // cancelled while waiting for the user: no turn is left to say it
     this.show(chat);
   }
   /** A model error ends the turn with status "error": retry a transient one twice (2 s, 4 s), then continue once on forgeAgent.fallbackModel. Files are never written here. */
@@ -656,6 +678,8 @@ ${selectedText}`;
       chat.status = error instanceof Error ? error.message : "TrueForge request failed.";
       chat.messages.push({ id: randomUUID(), role: "assistant", text: chat.status });
     } finally {
+      // The request is over, however it ended (finished, stopped by a guard, cancelled, model error): say what the test runs showed.
+      if (!nudge && !chat.approvals.length && !chat.questions.length && !chat.session?.awaitingApproval) this.actions.finishRecovery();
       this.owner = undefined;
       // A turn paused for approval is still running; otherwise show one diff now that staging has finished.
       if (!chat.approvals.length && !chat.questions.length) await this.actions.edits.endTurn().catch(() => undefined);
@@ -719,7 +743,9 @@ ${selectedText}`;
           if (call) this.approvalCalls.set(tool.id, call);
           chat.approvals.push({ type: "user.tool_approval", threadId: event.threadId, toolCallId: tool.id, approval: { status: "allow" } });
           // An edit's card waits until its diff is staged for review (prepareApprovals); Edit Selection never shows one.
-          if (!isEditTool(call?.name)) chat.messages.push({ id: randomUUID(), role: "assistant", text: describeApproval(call) });
+          // A command that Forge decides by itself needs no card either: its row in the feed says what happened.
+          const decided = call?.name === 'run_command' && this.actions.decideCommand(call.arguments).status !== 'ask';
+          if (!isEditTool(call?.name) && !decided) chat.messages.push({ id: randomUUID(), role: "assistant", text: describeApproval(call) });
         }
       }
     }

@@ -1,5 +1,6 @@
 import { ReviewCommandSchema, ReviewStateSchema } from '../edits/review.js';
 import type { ReviewCommand, ReviewState } from '../edits/review.js';
+import type { Attempt, RecoveryOutcome } from '../context/recovery.js';
 
 export interface ChatMessage {
   id: string;
@@ -49,14 +50,20 @@ export type ActivityEntry = { at?: number } & (
   | { kind: 'open'; path: string; startLine: number; endLine: number; reason?: string; foundBy?: string; used?: number }
   | { kind: 'propose'; path: string; detail: string; reason?: string }
   | { kind: 'list'; glob: string; count: number; used?: number }
-  | { kind: 'command'; command: string; cwd: string; exitCode: number | null; timedOut: boolean; cancelled: boolean; durationMs: number; reason?: string; used?: number }
+  | { kind: 'command'; command: string; cwd: string; exitCode: number | null; timedOut: boolean; cancelled: boolean; durationMs: number; reason?: string; used?: number; /** Ran without asking: the user's own test command. */ auto?: boolean }
   | { kind: 'context'; path: string; startLine: number; endLine: number; used?: number }
   /** An editor tool refused or failed; `message` is what the agent was told. */
   | { kind: 'refused'; tool: string; message: string }
   /** TrueForge summarised the conversation: size that triggered it, the threshold, and the size of the next model call afterwards. */
   | { kind: 'compaction'; contextTokens: number; thresholdTokens: number; done: boolean; durationMs?: number; afterTokens?: number }
   /** The agent's plan (plan_task) when made, and the checklist when the turn ends: each requirement, its file and status. */
-  | { kind: 'plan'; stage: 'start' | 'end'; items: PlanRow[]; lastCommand?: string });
+  | { kind: 'plan'; stage: 'start' | 'end'; items: PlanRow[]; lastCommand?: string }
+  /** One round of "save an edit, run the tests" (see recovery.ts). */
+  | ({ kind: 'attempt'; limit: number } & Attempt)
+  /** Something that would make tests look green without fixing the code: refused, or shown to the user. */
+  | { kind: 'integrity'; action: 'blocked' | 'flagged'; path: string; message: string }
+  /** How fixing the failing tests ended, taken from the test runs and not from the agent's words. */
+  | ({ kind: 'recovery'; limit: number } & RecoveryOutcome));
 
 export interface PlanRow { quote: string; change?: string; file: string; sibling?: string; status: 'planned' | 'changed' | 'skipped' | 'open'; note?: string }
 const PLAN_STATUSES = new Set(['planned', 'changed', 'skipped', 'open']);
@@ -64,6 +71,13 @@ function isPlanRow(value: unknown): value is PlanRow {
   return isRecord(value) && typeof value.quote === 'string' && value.quote.length <= 400 && (value.change === undefined || (typeof value.change === 'string' && value.change.length <= 400)) && typeof value.file === 'string' && value.file.length <= 500
     && (value.sibling === undefined || (typeof value.sibling === 'string' && value.sibling.length <= 200)) && typeof value.status === 'string' && PLAN_STATUSES.has(value.status)
     && (value.note === undefined || (typeof value.note === 'string' && value.note.length <= 400));
+}
+
+function isAttempt(value: unknown): value is Attempt {
+  const texts = (list: unknown) => Array.isArray(list) && list.length <= 100 && list.every(item => typeof item === 'string');
+  return isRecord(value) && Number.isSafeInteger(value.attempt) && Number.isSafeInteger(value.failed) && (value.ran === undefined || Number.isSafeInteger(value.ran))
+    && (value.result === 'failed' || value.result === 'passed' || value.result === 'unconfirmed') && typeof value.command === 'string' && texts(value.files) && texts(value.failing)
+    && [value.diagnosis, value.error, value.note].every(item => item === undefined || typeof item === 'string');
 }
 
 function isActivityEntry(value: unknown): value is ActivityEntry {
@@ -78,7 +92,10 @@ function isActivityEntry(value: unknown): value is ActivityEntry {
     case 'open': return text('path') && count('startLine') && count('endLine') && (value.foundBy === undefined || text('foundBy'));
     case 'propose': return text('path') && text('detail');
     case 'list': return text('glob') && count('count');
-    case 'command': return text('command') && text('cwd') && (value.exitCode === null || count('exitCode')) && typeof value.timedOut === 'boolean' && typeof value.cancelled === 'boolean' && count('durationMs');
+    case 'command': return text('command') && text('cwd') && (value.exitCode === null || count('exitCode')) && typeof value.timedOut === 'boolean' && typeof value.cancelled === 'boolean' && count('durationMs') && (value.auto === undefined || typeof value.auto === 'boolean');
+    case 'attempt': return count('limit') && isAttempt(value);
+    case 'integrity': return (value.action === 'blocked' || value.action === 'flagged') && text('path') && text('message');
+    case 'recovery': return count('limit') && ['recovered', 'stopped', 'failing', 'unconfirmed'].includes(String(value.outcome)) && text('title') && text('message') && Array.isArray(value.attempts) && value.attempts.length <= 20 && value.attempts.every(isAttempt);
     case 'context': return text('path') && count('startLine') && count('endLine');
     case 'refused': return text('tool') && text('message');
     case 'plan': return (value.stage === 'start' || value.stage === 'end') && Array.isArray(value.items) && value.items.length <= 12 && value.items.every(isPlanRow) && (value.lastCommand === undefined || (text('lastCommand') && String(value.lastCommand).length <= 300));

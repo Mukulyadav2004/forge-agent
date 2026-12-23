@@ -19,6 +19,7 @@ import { savedExcerpt } from '../edits/lineChanges';
 import { describeProblems, newProblems } from '../edits/diagnostics';
 import { checkPlanCoverage, checklistLine, failureSignature, GUARD_LIMITS, itemStatus, placeholderLine, PLAN_LIMITS, progressReport, RunGuard, unresolvedFailures } from '../context/plan';
 import type { PlanItem } from '../context/plan';
+import { ATTEMPT_LIMIT, attemptFeedback, copiedAnswer, DIAGNOSIS_CHARACTERS, hiddenResult, isTestFile, isTestSetup, isTestSource, RecoveryTracker, RuleRefusal, STOPPED, testCommand, testEditCheck } from '../context/recovery';
 import type { Problem } from '../edits/diagnostics';
 import type { WorkspaceFiles } from '../workspace/WorkspaceFiles';
 import type { ToolLog, ToolName } from '../observability/events';
@@ -30,6 +31,8 @@ export const CONTEXT_BUDGET = 350_000;
 /** One read_file call: big enough to read a typical source file whole (Flask's cli.py is about 1,100 lines and 46,000 characters). */
 /** Cline's per-read limits (2,000 lines, 48k characters); a file longer than one read also gets an outline so the next read can target a block. */
 const READ_LIMITS = { default_window_lines: 2000, lines_per_call: 2000, characters_per_call: 48000, outline_characters: 4000 };
+/** Test files whose text is remembered, so a command that rewrites one is noticed. */
+const TEST_SOURCE_LIMITS = { files: 400, characters: 300_000 };
 const SEARCH_LIMITS = { candidate_files: 1000, file_bytes: 262144, total_bytes: 8388608, output_characters: 20000, line_characters: 1000, matches_per_file: 3, timeout_ms: 5000 };
 /** Lines as staging counts them: a final newline ends the last line instead of starting an empty one (an empty file is one empty line). */
 function fileLines(text: string): string[] {
@@ -43,8 +46,9 @@ function errorsOf(uri: vscode.Uri | undefined): Problem[] {
   return vscode.languages.getDiagnostics(uri).filter(diagnostic => diagnostic.severity === vscode.DiagnosticSeverity.Error)
     .map(diagnostic => ({ line: diagnostic.range.start.line + 1, message: diagnostic.message, ...(diagnostic.source ? { source: diagnostic.source } : {}) }));
 }
+const DIAGNOSIS = z.string().max(400).optional().describe('Required for the first edit after a failed test run: one sentence on what the failure showed and what this edit changes. The user reads it above the diff. Leave it out otherwise.');
 /** propose_edit arguments; the approval card and the later tool call carry the same ones. */
-const PROPOSE_SHAPE = { path: z.string(), base_revision: z.string().optional().describe('Optional. From read_file or a saved result; if given, the file must not have changed since. Line numbers must refer to lines you have read since the file last changed, whether or not you pass it.'), new_text: z.string({ error: 'new_text is required: the text that replaces the located lines. To delete them, pass an empty string.' }).max(MAX_EDIT_CHARACTERS), explanation: z.string().max(2000), old_text: z.string().min(1).max(MAX_EDIT_CHARACTERS).optional().describe('Exact current text to replace; must appear once. When given, it alone locates the change.'), start_line: z.number().int().min(1).optional().describe('First line to replace; requires end_line.'), end_line: z.number().int().min(1).optional().describe('Last line to replace (inclusive); requires start_line.'), insert_line: z.number().int().min(1).optional().describe('Insert new_text before this line instead of replacing lines.') };
+const PROPOSE_SHAPE = { path: z.string(), base_revision: z.string().optional().describe('Optional. From read_file or a saved result; if given, the file must not have changed since. Line numbers must refer to lines you have read since the file last changed, whether or not you pass it.'), new_text: z.string({ error: 'new_text is required: the text that replaces the located lines. To delete them, pass an empty string.' }).max(MAX_EDIT_CHARACTERS), explanation: z.string().max(2000), old_text: z.string().min(1).max(MAX_EDIT_CHARACTERS).optional().describe('Exact current text to replace; must appear once. When given, it alone locates the change.'), start_line: z.number().int().min(1).optional().describe('First line to replace; requires end_line.'), end_line: z.number().int().min(1).optional().describe('Last line to replace (inclusive); requires start_line.'), insert_line: z.number().int().min(1).optional().describe('Insert new_text before this line instead of replacing lines.'), diagnosis: DIAGNOSIS };
 const ProposeInputSchema = z.object(PROPOSE_SHAPE);
 type ProposeInput = z.infer<typeof ProposeInputSchema>;
 /** write_file arguments: a new file and its whole content. */
@@ -52,6 +56,7 @@ const WRITE_SHAPE = {
   path: z.string().describe('Workspace-relative path of the new file; folders are created as needed. It must not exist yet.'),
   content: z.string().max(MAX_EDIT_CHARACTERS).describe('The complete text of the new file.'),
   explanation: z.string().max(2000).describe('One short sentence telling the user why this file is needed.'),
+  diagnosis: DIAGNOSIS,
 };
 const WriteInputSchema = z.object(WRITE_SHAPE);
 type WriteInput = z.infer<typeof WriteInputSchema>;
@@ -122,6 +127,7 @@ export class EditorBridge implements vscode.Disposable {
     this.budgetUsed = 0; this.editScope = scope; this.commandsRun = 0; this.awaitingReview.clear(); this.reviewed.clear(); this.options.edits.beginRequest();
     this.requestText = requestText; this.plan = undefined; this.changedPaths.clear(); this.guard.reset(); this.refusals.clear(); this.lastCommand = undefined;
     this.textAtStart.clear(); this.textSaved.clear(); this.problemsAtStart.clear(); this.commandResults.clear(); this.seenPaths.clear();
+    this.recovery.reset(); this.testTexts = undefined; this.reportedTests.clear(); this.shownOutcome = ''; this.refusedAfterStop = 0;
     this.activityEvents.fire({ kind: 'request', limit: CONTEXT_BUDGET });
   }
   /**
@@ -166,6 +172,88 @@ export class EditorBridge implements vscode.Disposable {
   private readonly changedPaths = new Set<string>();
   /** Loops, error streaks and stalls in this request (see RunGuard). */
   private readonly guard = new RunGuard();
+  /** Attempts to fix failing tests in this request, and what counts as fixed (see recovery.ts). */
+  private readonly recovery = new RecoveryTracker();
+  /** No more edits or commands in this request: the last allowed attempt failed. */
+  get recoveryStopped(): boolean { return this.recovery.stopped; }
+  /** Why the last green test run does not count, while that is open. */
+  get recoveryDoubt(): string | undefined { return this.recovery.doubt; }
+  private shownOutcome = '';
+  private refusedAfterStop = 0;
+  /** When the turn ends: how the fixing went, from the test runs themselves. Shown again only when it changed. */
+  finishRecovery(): void {
+    const outcome = this.recovery.outcome();
+    const key = JSON.stringify(outcome);
+    if (!outcome || key === this.shownOutcome) return;
+    this.shownOutcome = key;
+    this.activityEvents.fire({ kind: 'recovery', limit: ATTEMPT_LIMIT, ...outcome });
+  }
+  /**
+   * The text of every test file as the user last saw it: taken before the request's first save or command, and updated
+   * when the user approves an edit to one. A command that rewrites a test ("sed -i", "jest -u") then shows up as a
+   * difference, and a green run does not count while the difference is there.
+   */
+  private testTexts: Map<string, string> | undefined;
+  private readonly reportedTests = new Set<string>();
+  private readDisk(path: string): Promise<string | undefined> {
+    const uri = this.uriOf(path);
+    return uri ? readFile(uri.fsPath, 'utf8').catch(() => undefined) : Promise.resolve(undefined);
+  }
+  private async rememberTests(): Promise<void> {
+    if (this.testTexts) return;
+    const texts = new Map<string, string>();
+    const found = await vscode.workspace.findFiles('**/*', SEARCH_EXCLUDE, 3000);
+    for (const path of found.map(uri => vscode.workspace.asRelativePath(uri, false)).filter(isTestSource).slice(0, TEST_SOURCE_LIMITS.files)) {
+      const text = await this.readDisk(path);
+      if (text !== undefined && text.length <= TEST_SOURCE_LIMITS.characters) texts.set(path, text);
+    }
+    this.testTexts = texts;
+  }
+  /** Test files that a command changed and nobody put back, each shown once in the activity. */
+  private async changedTests(command: string): Promise<string[]> {
+    const changed: string[] = [];
+    for (const [path, text] of this.testTexts ?? []) {
+      if (await this.readDisk(path) === text) continue;
+      changed.push(path);
+      if (this.reportedTests.has(path)) continue;
+      this.reportedTests.add(path);
+      this.activityEvents.fire({ kind: 'integrity', action: 'flagged', path, message: `Changed by a command, not by an edit you reviewed. A green test run does not count until it is put back. Command: ${command.slice(0, 200)}` });
+    }
+    return changed;
+  }
+  /**
+   * The rules for an edit while tests are failing: none after the last attempt, a diagnosis first, and nothing that only
+   * makes the tests look green. Returns a warning for the user; throws when the edit is refused.
+   */
+  private fixRules(options: { path: string; before: string; after: string; diagnosis?: string }): string | undefined {
+    if (this.recovery.stopped) throw new RuleRefusal(STOPPED);
+    const path = normalize(options.path).replace(/^\.\//u, '');
+    const { failing } = this.recovery;
+    let warning: string | undefined;
+    if (isTestFile(path) && !isDocumentPath(path)) {
+      const checked = testEditCheck({ path, start: this.textAtStart.get(path) ?? options.before, before: options.before, after: options.after, request: this.requestText, failing });
+      if (checked.refuse) { this.activityEvents.fire({ kind: 'integrity', action: 'blocked', path, message: `The agent's edit was refused, because ${checked.reason}: the tests could pass without the code being right.` }); throw new RuleRefusal(checked.refuse); }
+      warning = checked.warning;
+    } else if (failing && isTestSetup(path)) warning = `This edit changes ${path}, which decides how the tests run, while the tests are failing. Check that it does not hide a failure.`;
+    else if (failing) warning = copiedAnswer({ path, before: options.before, after: options.after, values: this.recovery.values, request: this.requestText });
+    if (this.recovery.needsDiagnosis && (options.diagnosis?.trim().length ?? 0) < DIAGNOSIS_CHARACTERS) throw new RuleRefusal('The tests failed after your last edit, so this edit needs a diagnosis: one sentence on what the failure showed and what this edit changes. Send the same call again with the diagnosis argument.');
+    if (warning) this.activityEvents.fire({ kind: 'integrity', action: 'flagged', path, message: warning });
+    return warning;
+  }
+  /** The user's one test command that runs without asking (forgeAgent.autoApproveCommand): the exact text, at the workspace root, and only a real test run. */
+  private autoApproved(command: string, cwd: string): boolean {
+    const allowed = vscode.workspace.getConfiguration('forgeAgent').get<string>('autoApproveCommand', '').trim();
+    return allowed !== '' && command.trim() === allowed && (cwd === '.' || cwd === '') && testCommand(command) !== undefined && !hiddenResult(command);
+  }
+  /** What to do with a command before anyone is asked: refuse it, run it (the user's own test command), or ask the user. */
+  decideCommand(argumentsJson: string): { status: 'ask' | 'allow' } | { status: 'deny'; reason: string } {
+    let input: { command?: unknown; cwd?: unknown };
+    try { input = JSON.parse(argumentsJson) as typeof input; } catch { return { status: 'ask' }; }
+    if (typeof input.command !== 'string') return { status: 'ask' };
+    const reason = this.recovery.stopped ? STOPPED : hiddenResult(input.command);
+    if (reason) return { status: 'deny', reason };
+    return { status: this.autoApproved(input.command, typeof input.cwd === 'string' ? input.cwd : '.') ? 'allow' : 'ask' };
+  }
   /** Asks the sidebar to stop the running turn; shown in the activity as a Forge refusal. */
   private stopTurn(reason: string): void { this.activityEvents.fire({ kind: 'refused', tool: 'forge', message: `Forge stopped the turn: ${reason}`.slice(0, 300) }); }
   /** A call the sidebar denied without running it (an invalid edit, a command past the limit) counts like a refused call. */
@@ -174,7 +262,9 @@ export class EditorBridge implements vscode.Disposable {
     try { input = JSON.parse(argumentsJson); } catch { /* compared as text */ }
     const verdict = this.guard.call(name, input);
     const outcome = this.guard.outcome(false, reason);
-    const stop = verdict.stop ?? outcome.stop;
+    // After the last attempt one refused call is an answer; a second one means the agent is not going to stop by itself.
+    const ignored = this.recovery.stopped && ++this.refusedAfterStop >= 2 ? 'the attempts to fix the tests are used up, and the agent went on trying to edit or run commands.' : undefined;
+    const stop = ignored ?? verdict.stop ?? outcome.stop;
     if (stop) this.stopTurn(stop);
     return verdict.notice ? `${reason}\n${verdict.notice}` : reason;
   }
@@ -199,7 +289,7 @@ export class EditorBridge implements vscode.Disposable {
   /** The latest exit code of each command run in this request, in the order they last ran. */
   private readonly commandResults = new Map<string, number | null>();
   /** Commands whose latest run failed (see unresolvedFailures), for the end-of-turn check. */
-  failingCommands(): Array<{ command: string; exitCode: number | null }> { return unresolvedFailures(this.commandResults, this.lastCommand?.command); }
+  failingCommands(): Array<{ command: string; exitCode: number | null }> { return unresolvedFailures(this.commandResults, this.lastCommand?.command).filter(item => !this.recovery.resolved(item.command)); }
   /** The checklist line; for a saved or staged file the plan does not name, a note so a wrong file is noticed early. */
   private checklistNote(path?: string): string {
     const line = checklistLine(this.plan, this.changedPaths);
@@ -357,8 +447,11 @@ export class EditorBridge implements vscode.Disposable {
       // The read proves the numbers refer to the current file, so a missing base_revision is filled in from it.
       revision ??= current.revision;
     } else if (old_text === undefined && revision === undefined && this.unreadLines(path, current.file.text) === 0) revision = current.revision;
-    const warning = this.untouchedCodeCheck(path, current.file.text, input);
+    const outside = this.untouchedCodeCheck(path, current.file.text, input);
+    const after = this.editScope === undefined ? previewEdit(current.file.text, input) : undefined;
+    const warning = (after === undefined ? undefined : this.fixRules({ path, before: current.file.text, after, ...(input.diagnosis ? { diagnosis: input.diagnosis } : {}) })) ?? outside;
     const { id, combined, replaced } = await this.options.edits.stageEdit({ path, revision, text: new_text, explanation, range, oldText: old_text, insertLine: old_text === undefined ? insert_line : undefined });
+    if (input.diagnosis && this.recovery.needsDiagnosis) this.recovery.explain(input.diagnosis.trim());
     const detail = old_text !== undefined ? 'replace matched text' : range ? `lines ${range.startLine}–${range.endLine}` : insert_line !== undefined ? `insert at line ${insert_line}` : 'whole file';
     return { id, combined, replaced, detail, ignored, ...(warning ? { warning } : {}) };
   }
@@ -386,15 +479,15 @@ export class EditorBridge implements vscode.Disposable {
    * user reviews it hunk by hunk before deciding. Edit Selection keeps the staged review ('stage'); a call that cannot
    * be staged is returned with its error ('invalid') so the agent can correct it without asking the user.
    */
-  async prepareEdit(name: 'propose_edit' | 'write_file', argumentsJson: string): Promise<{ status: 'review'; warning?: string } | { status: 'stage' } | { status: 'invalid'; message: string }> {
+  async prepareEdit(name: 'propose_edit' | 'write_file', argumentsJson: string): Promise<{ status: 'review'; warning?: string; failedAttempt?: number } | { status: 'stage' } | { status: 'invalid'; message: string; byRule: boolean }> {
     if (this.editScope !== undefined) return { status: 'stage' };
     let parsed: unknown;
-    try { parsed = JSON.parse(argumentsJson); } catch { return { status: 'invalid', message: `The ${name} arguments could not be read. Send the call again with valid arguments.` }; }
+    try { parsed = JSON.parse(argumentsJson); } catch { return { status: 'invalid', byRule: false, message: `The ${name} arguments could not be read. Send the call again with valid arguments.` }; }
     try {
       let key: string, path: string, explanation: string, detail: string, id: string, warning: string | undefined;
       if (name === 'write_file') {
         const input = WriteInputSchema.parse(parsed);
-        ({ id } = await this.stageWrite(input));
+        ({ id, warning } = await this.stageWrite(input));
         [key, path, explanation, detail] = [writeKey(input), input.path, input.explanation, 'new file'];
       } else {
         const input = ProposeInputSchema.parse(parsed);
@@ -404,19 +497,23 @@ export class EditorBridge implements vscode.Disposable {
       this.awaitingReview.set(key, { path, ...(warning ? { warning } : {}) });
       this.activityEvents.fire({ kind: 'propose', path, detail: `${detail} · waiting for your review`, reason: explanation.slice(0, 300) });
       await this.options.edits.preview(id).catch(() => undefined);
-      return { status: 'review', ...(warning ? { warning } : {}) };
+      const failedAttempt = this.recovery.failing ? this.recovery.failures : 0;
+      return { status: 'review', ...(warning ? { warning } : {}), ...(failedAttempt ? { failedAttempt } : {}) };
     } catch (error) {
       const message = error instanceof z.ZodError ? `The ${name} arguments are invalid: ${error.issues.map(issue => issue.message.startsWith(String(issue.path[0] ?? '')) ? issue.message : `${issue.path.join('.')} ${issue.message}`).join('; ')}` : error instanceof Error ? error.message : 'The edit could not be prepared.';
       this.activityEvents.fire({ kind: 'refused', tool: name, message });
-      return { status: 'invalid', message };
+      return { status: 'invalid', message, byRule: error instanceof RuleRefusal };
     }
   }
   /** Checks and stages one new file; nothing is written. */
-  private async stageWrite(input: WriteInput): Promise<{ id: string }> {
+  private async stageWrite(input: WriteInput): Promise<{ id: string; warning: string | undefined }> {
     if (this.editScope !== undefined) throw new Error(`This request is limited to ${this.editScope}, the file the user selected. Do not create files; mention any other change you think is needed in your reply instead.`);
     const placeholder = placeholderLine(input.content, '');
     if (placeholder) throw new Error(`Line ${placeholder.line} of content stands in for code that was left out: "${placeholder.text}". Write the complete file.`);
-    return this.options.edits.stageCreate({ path: input.path, text: input.content, explanation: input.explanation });
+    const warning = this.fixRules({ path: input.path, before: '', after: input.content, ...(input.diagnosis ? { diagnosis: input.diagnosis } : {}) });
+    const { id } = await this.options.edits.stageCreate({ path: input.path, text: input.content, explanation: input.explanation });
+    if (input.diagnosis && this.recovery.needsDiagnosis) this.recovery.explain(input.diagnosis.trim());
+    return { id, warning };
   }
   /**
    * Save-on-approve, step 2: Approve saves every hunk the user did not reject (guarded apply, undoable); Deny rejects them.
@@ -425,6 +522,7 @@ export class EditorBridge implements vscode.Disposable {
   async settleEdits(allow: boolean): Promise<void> {
     const waiting = [...this.awaitingReview];
     this.awaitingReview.clear();
+    if (allow) await this.rememberTests();
     const latest = (path: string) => [...this.options.edits.state.proposals].reverse().find(proposal => proposal.path === path && proposal.status !== 'superseded');
     const textBefore = new Map<string, string>();
     const problemsBefore = new Map<string, Problem[]>();
@@ -479,6 +577,10 @@ export class EditorBridge implements vscode.Disposable {
         this.changedPaths.add(clean);
         if (!this.textAtStart.has(clean)) this.textAtStart.set(clean, textBefore.get(path) ?? '');
         if (state.text !== undefined) this.textSaved.set(clean, state.text);
+        // The user approved this text, so for a test file it is now the version a command must not change.
+        const onDisk = isTestSource(clean) ? await this.readDisk(clean) : undefined;
+        if (onDisk !== undefined) { this.testTexts?.set(clean, onDisk); this.reportedTests.delete(clean); }
+        this.recovery.edited(clean, { testChange: isTestFile(clean) && warning !== undefined });
         // Tests that passed before this save did not run the saved code.
         if (this.lastCommand?.exitCode === 0) this.lastCommand.savedAfter = clean;
       }
@@ -664,6 +766,8 @@ export class EditorBridge implements vscode.Disposable {
     register('run_command', { description: 'Run one non-interactive shell command in the workspace, such as a test, lint or type check, after the user approves its exact text. Prefer the narrowest command that checks your change (for example one test file). Returns the exit code, duration and combined output; long output keeps the start and the end. There is no input, so prompts, servers and watch modes run until the timeout. Commands can change files and Forge cannot undo that, so stage source edits with propose_edit rather than editing through commands.', inputSchema: { command: z.string().min(1).max(COMMAND_LIMITS.command_characters), cwd: z.string().max(500).default('.').describe('Workspace-relative folder to run in; defaults to the workspace root.'), timeout_seconds: z.number().int().min(1).max(COMMAND_LIMITS.timeout_seconds_max).default(COMMAND_LIMITS.timeout_seconds_default), reason: z.string().min(1).max(300).describe('One short sentence telling the user why this command is needed; shown in the approval and the activity feed.') }, annotations: { readOnlyHint: false } }, async ({ command, cwd, timeout_seconds, reason }, extra) => {
       if (this.editScope !== undefined) throw new Error(`This is an inline edit of ${this.editScope}; commands are not part of it. Stage the edit, then tell the user which check to run.`);
       if (this.commandsRun >= COMMAND_LIMITS.per_request) throw new Error(`This request already ran ${COMMAND_LIMITS.per_request} commands, the limit per request. Stop running commands; tell the user what to run or what is missing, and they can ask you to continue.`);
+      const refusal = this.recovery.stopped ? STOPPED : hiddenResult(command);
+      if (refusal) throw new Error(refusal);
       const root = vscode.workspace.workspaceFolders?.[0];
       if (!root || root.uri.scheme !== 'file' || !vscode.workspace.isTrusted) throw new Error('Open a trusted local workspace first.');
       const rootPath = await realpath(root.uri.fsPath);
@@ -674,14 +778,22 @@ export class EditorBridge implements vscode.Disposable {
       if (outputCharacters < 1000) throw this.budgetError();
       this.lastCommand = undefined;
       this.commandsRun++; // counted only once it actually runs; refused calls do not use the budget
+      await this.rememberTests();
       const result = await runCommand({ command, cwd: folder, timeoutSeconds: timeout_seconds, outputCharacters, signal: extra.signal });
       this.budgetUsed += result.output.length;
       const where = relative(rootPath, folder) || '.';
-      this.activityEvents.fire({ kind: 'command', used: this.budgetUsed, command, cwd: where, exitCode: result.exit_code, timedOut: result.timed_out, cancelled: result.cancelled, durationMs: result.duration_ms, ...(reason ? { reason } : {}) });
+      this.activityEvents.fire({ kind: 'command', used: this.budgetUsed, command, cwd: where, exitCode: result.exit_code, timedOut: result.timed_out, cancelled: result.cancelled, durationMs: result.duration_ms, ...(reason ? { reason } : {}), ...(this.autoApproved(command, where) ? { auto: true } : {}) });
       const ended = result.cancelled ? 'cancelled' : result.timed_out ? `stopped at the ${timeout_seconds} s timeout` : `exit code ${result.exit_code ?? result.signal}`;
       this.lastCommand = { command, exitCode: result.exit_code };
       if (!result.cancelled) { this.commandResults.delete(command); this.commandResults.set(command, result.exit_code); }
       const changedByCommand = await this.checkSavedFiles(rootPath, command);
+      // A test run after an edit is an attempt: the user sees it as a row, the agent gets the facts and what it may do next.
+      const changedTests = await this.changedTests(command);
+      const attempt = this.recovery.tested({ command, cwd: where, exitCode: result.exit_code, timedOut: result.timed_out, cancelled: result.cancelled, output: result.output, changedTests });
+      if (attempt) this.activityEvents.fire({ kind: 'attempt', limit: ATTEMPT_LIMIT, ...attempt });
+      const fixing = attempt ? attemptFeedback(attempt)
+        : changedTests.length ? `${changedTests.join(', ')} no longer matches what the user reviewed: a command changed it. A green test run does not count until you put it back with propose_edit.`
+        : this.recovery.failing && result.exit_code !== 0 && testCommand(command) ? 'No edit was saved since the last failed attempt, so this is the same failure again. Change the code, or print one real value with a small command to find the cause.' : '';
       const missing = await this.missingToolHint(result.output, result.exit_code);
       // The same failure twice in a row means the last change did not touch the cause: point at the code to compare with.
       const signature = result.exit_code ? failureSignature(result.output) : '';
@@ -690,8 +802,8 @@ export class EditorBridge implements vscode.Disposable {
       const siblings = [...new Set((this.plan ?? []).flatMap(item => item.sibling ? [item.sibling] : []))];
       // From the third identical failure on, once per command: the facts and three ways on, for the model to choose.
       const stalled = failedInARow >= GUARD_LIMITS.same_failure_report && this.guard.firstReport(`fail:${command}`) ? this.progress({ command, count: failedInARow, error: signature }) : '';
-      const same = stalled ? stalled : repeated ? `Same failure as the previous run of this command, so the last change did not reach the cause. Before editing the test again, compare your code with how ${siblings.length ? siblings.join(', ') : 'the existing similar code'} is defined, registered and tested, or run a small probe to see the actual state.` : '';
-      const hint = [changedByCommand, this.lingeringProblems(), missing, same].filter(Boolean).join('\n') + (this.plan ? checklistLine(this.plan, this.changedPaths) ? `\n${checklistLine(this.plan, this.changedPaths)}` : '' : '');
+      const same = fixing ? '' : stalled ? stalled : repeated ? `Same failure as the previous run of this command, so the last change did not reach the cause. Before changing the code again, compare your code with how ${siblings.length ? siblings.join(', ') : 'the existing similar code'} is defined, registered and tested, or run a small probe to see the actual state.` : '';
+      const hint = [fixing, changedByCommand, this.lingeringProblems(), missing, same].filter(Boolean).join('\n') + (this.plan ? checklistLine(this.plan, this.changedPaths) ? `\n${checklistLine(this.plan, this.changedPaths)}` : '' : '');
       const structured = { command, cwd: where, ...result, ...(hint ? { hint } : {}), context_budget: this.budget };
       return { content: [{ type: 'text', text: `$ ${command}\n(cwd ${where}) ${ended} after ${(result.duration_ms / 1000).toFixed(1)} s${result.output_truncated ? `; output shortened from ${result.total_output_characters} characters` : ''}\n${result.output}\n${hint ? `${hint}\n` : ''}${this.budgetNote()}` }], structuredContent: structured };
     });
@@ -763,10 +875,10 @@ export class EditorBridge implements vscode.Disposable {
         this.activityEvents.fire({ kind: 'propose', path: input.path, detail: reviewed.saved ? `new file saved after your review${reviewed.problems ? ` · ${reviewed.problems} new problem(s) reported to the agent` : ''}` : 'new file rejected in review, nothing saved', reason: input.explanation.slice(0, 300) });
         return { content: [{ type: 'text', text: reviewed.message }], structuredContent: { status: reviewed.saved ? 'saved' : 'rejected', path: input.path, ...(reviewed.revision ? { base_revision: reviewed.revision } : {}), message: reviewed.message } };
       }
-      const { id } = await this.stageWrite(input);
+      const { id, warning } = await this.stageWrite(input);
       this.activityEvents.fire({ kind: 'propose', path: input.path, detail: 'new file', reason: input.explanation.slice(0, 300) });
       this.changedPaths.add(input.path.replace(/^\.\//u, ''));
-      const message = `Proposal ${id} stages the new file ${input.path}. No files changed. To create it, the user must open Review changes in the Forge sidebar and click Accept hunk, Apply file or Apply all.${this.checklistNote(input.path)}`;
+      const message = `Proposal ${id} stages the new file ${input.path}. No files changed. To create it, the user must open Review changes in the Forge sidebar and click Accept hunk, Apply file or Apply all.${warning ? `\n${warning}` : ''}${this.checklistNote(input.path)}`;
       return { content: [{ type: 'text', text: message }], structuredContent: { proposal_id: id, status: 'staged', path: input.path, message } };
     });
     register('propose_edit', { description: 'Propose an edit for the user to review. Depending on a setting, the user approves the diff and the accepted hunks are saved before this call returns, or the edit is staged for them to apply later; the result says which. base_revision is optional. Locate the change in exactly one way: (1) old_text, the current text to replace, which must appear once in the file (include enough surrounding lines to make it unique; any line numbers sent with it are ignored; differences only in typographic quotes, dashes or trailing spaces still match, and when nothing matches the error shows the closest numbered lines to copy from); (2) start_line and end_line, to replace those inclusive complete lines; (3) insert_line, to insert new_text before that line (line count + 1 appends); (4) none of these, so new_text replaces the whole file. Line numbers refer to the file as read_file or the saved lines in a result showed it; lines you have not read since the file last changed are refused. A comment that stands in for left-out code (such as "# ... rest of the code") is refused: new_text is the exact final text. Several edits to one file combine into a single pending review; a whole-file edit replaces earlier pending changes.', inputSchema: PROPOSE_SHAPE, annotations: { readOnlyHint: true } }, async input => {

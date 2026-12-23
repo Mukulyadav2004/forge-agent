@@ -63,7 +63,7 @@ function previewBlock(options: { removed?: string; added: string; label: string 
 const lineCount = (text: string) => text === '' ? 0 : text.replace(/\n$/u, '').split('\n').length;
 
 /** Markdown shown in the chat when TrueForge pauses for approval. Built only from the call's own arguments. */
-export function describeApproval(call: PendingToolCall | undefined, options: { saveOnApprove?: boolean } = {}): string {
+export function describeApproval(call: PendingToolCall | undefined, options: { saveOnApprove?: boolean; /** The attempt that failed before this edit. */ failedAttempt?: number } = {}): string {
   if (!call) return '**Approve this tool call?** Its details were not received, so deny it unless you expected it.';
   let args: Record<string, unknown> = {};
   try {
@@ -73,6 +73,9 @@ export function describeApproval(call: PendingToolCall | undefined, options: { s
   const text = (key: string) => typeof args[key] === 'string' ? args[key] : undefined;
   const number = (key: string) => typeof args[key] === 'number' ? args[key] : undefined;
   const command = text('command');
+  // After a failed test run the agent first says what the failure showed; the reviewer reads that before the change.
+  const said = clip((text('diagnosis') ?? '').trim(), 400);
+  const diagnosis = options.failedAttempt && said ? `**Diagnosis after attempt ${options.failedAttempt} failed:** ${said}\n\n` : '';
   if (call.name === 'run_command' && command !== undefined) {
     // Show the whole command; a fence longer than any backtick run inside it keeps it intact.
     const fence = '`'.repeat(Math.max(3, ...(command.match(/`+/gu) ?? []).map(run => run.length + 1)));
@@ -84,7 +87,7 @@ export function describeApproval(call: PendingToolCall | undefined, options: { s
     const why = clip((text('explanation') ?? '').trim(), 300) || 'none given';
     const preview = previewBlock({ added: content, label: 'New file content:' });
     return options.saveOnApprove
-      ? `**Review this new file, then approve to create it**\n\n- File: \`${text('path')}\` (new, ${lineCount(content)} line(s))\n- Agent's reason: ${why}${preview}\n\n**Approve** creates the file so the agent can use it; **Deny** discards it. Nothing is written before you approve, and **Undo last apply** removes it again.`
+      ? `${diagnosis}**Review this new file, then approve to create it**\n\n- File: \`${text('path')}\` (new, ${lineCount(content)} line(s))\n- Agent's reason: ${why}${preview}\n\n**Approve** creates the file so the agent can use it; **Deny** discards it. Nothing is written before you approve, and **Undo last apply** removes it again.`
       : `**Approve staging a new file?**\n\n- File: \`${text('path')}\` (new, ${lineCount(content)} line(s))\n- Agent's reason: ${why}${preview}\n\nApproving only stages it for review. Nothing is written until you accept it.`;
   }
   if (call.name !== 'propose_edit' || text('path') === undefined) return `**Approve \`${call.name}\`?**\n\nArguments: \`${clip(call.arguments, 300).replace(/`/gu, "'")}\``;
@@ -107,7 +110,7 @@ export function describeApproval(call: PendingToolCall | undefined, options: { s
     : previewBlock({ added: newText, label: 'New file content:' });
   if (options.saveOnApprove) {
     // The edit is already staged: Review changes holds its hunks and the editor shows the diff.
-    return `**Review this edit, then approve to save it**\n\n- File: \`${text('path')}\`\n- Change: ${change}\n- Agent's reason: ${reason}${preview}\n\nIn **Review changes** below, keep or drop each hunk (Reject hunk drops it). **Approve** saves every hunk you did not reject, so the agent can test it; **Deny** discards the edit. Nothing is written before you approve, and **Undo last apply** restores the saved files.`;
+    return `${diagnosis}**Review this edit, then approve to save it**\n\n- File: \`${text('path')}\`\n- Change: ${change}\n- Agent's reason: ${reason}${preview}\n\nIn **Review changes** below, keep or drop each hunk (Reject hunk drops it). **Approve** saves every hunk you did not reject, so the agent can test it; **Deny** discards the edit. Nothing is written before you approve, and **Undo last apply** restores the saved files.`;
   }
   return `**Approve staging an edit?**\n\n- File: \`${text('path')}\`\n- Change: ${change}\n- Agent's reason: ${reason}${note}${preview}\n\nApproving only stages a diff for review. Nothing is written until you accept it.`;
 }

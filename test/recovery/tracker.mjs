@@ -113,7 +113,7 @@ test('fail, fail, pass: attempts are counted per edit, with what changed and the
   tracker.edited('fares/rates.py');
   const third = tracker.tested(run(UNITTEST_OK, 0));
   assert.deepEqual([third.attempt, third.result, third.ran], [3, 'passed', 2]);
-  assert.deepEqual([tracker.outcome().outcome, tracker.outcome().message, tracker.failing], ['recovered', 'Recovered on attempt 3 of 3: 2 tests ran, none failed.', false]);
+  assert.deepEqual([tracker.outcome().outcome, tracker.outcome().title, tracker.outcome().message, tracker.failing], ['recovered', 'Recovered on attempt 3 of 3', '2 tests ran, none failed.', false]);
   tracker.reset();
   assert.deepEqual([tracker.outcome(), tracker.failing, tracker.stopped], [undefined, false, false]);
 });
@@ -126,9 +126,9 @@ test('changing the command does not restart the count, and three failures stop t
     assert.equal(tracker.tested(run(UNITTEST_ONE, 1, command)).attempt, index + 1);
   }
   assert.equal(tracker.stopped, true);
-  const { outcome, message } = tracker.outcome();
-  assert.equal(outcome, 'stopped');
-  assert.match(message, /^Stopped after 3 failed attempts\. Still failing: test_fifteen_km\./u);
+  const { outcome, title, message } = tracker.outcome();
+  assert.deepEqual([outcome, title], ['stopped', 'Stopped after 3 failed attempts']);
+  assert.match(message, /^Still failing: test_fifteen_km\./u);
   assert.match(tracker.outcome().attempts[2].note, /^Same failure as before/u);
   assert.match(attemptFeedback(tracker.outcome().attempts[2]), /accepts no more edits or commands[\s\S]*Say plainly that the task is not done/u);
 });

@@ -2,6 +2,7 @@ import { isHostMessage } from "../shared/messages.js";
 import type { ActivityEntry, AgentQuestion, ChatMessage, ChatTab, ComposerSelection, WebviewMessage } from "../shared/messages.js";
 import { renderDiagrams, renderMarkdown } from './markdown.js';
 import { renderReviewPanel } from './reviewPanel.js';
+import { attemptCard, outcomeCard } from './recoveryCards.js';
 
 interface WebviewApi {
   postMessage(message: WebviewMessage): void;
@@ -249,6 +250,8 @@ const sourceLink = (path: string, line: number, label: string) => {
 
 /** One line for one completed tool call. Paths open the file; reasons are the agent's own words; `added` is the context it cost. */
 function activityRow(entry: Exclude<ActivityEntry, { kind: 'request' }>, added: number, nested: boolean): HTMLElement {
+  if (entry.kind === 'attempt') return attemptCard(entry);
+  if (entry.kind === 'recovery') return outcomeCard(entry);
   const row = document.createElement('div');
   row.className = `activity-row activity-${entry.kind}`;
   const kind = document.createElement('span');
@@ -282,8 +285,15 @@ function activityRow(entry: Exclude<ActivityEntry, { kind: 'request' }>, added: 
       const ended = entry.cancelled ? 'cancelled' : entry.timedOut ? 'timed out' : `exit ${entry.exitCode ?? 'signal'}`;
       main = [code, `${entry.cwd === '.' ? '' : `in ${entry.cwd} · `}${ended} after ${(entry.durationMs / 1000).toFixed(1)} s`];
       if (entry.cancelled || entry.timedOut || entry.exitCode !== 0) row.classList.add('activity-failed');
+      if (entry.auto) notes.push('Ran without asking: it is the test command you allowed in your settings.');
       break;
     }
+    case 'integrity':
+      kind.textContent = entry.action === 'blocked' ? '⛔ Blocked' : '⚠ Check this';
+      main = [sourceLink(entry.path, 1, entry.path)];
+      notes.push(entry.message);
+      row.classList.add('activity-failed');
+      break;
     case 'refused':
       kind.textContent = 'Refused';
       main = [`${entry.tool}: ${entry.message}`];
@@ -302,7 +312,8 @@ function activityRow(entry: Exclude<ActivityEntry, { kind: 'request' }>, added: 
       // row, the part of the user's request it answers. Forge only checks that the plan covers the whole request.
       kind.textContent = entry.stage === 'start' ? "Agent's plan" : 'Checklist';
       const open = entry.items.filter(item => item.status === 'open').length;
-      main = [entry.stage === 'start' ? `${plural(entry.items.length, 'step')}, written by the model; Forge checks they cover every part of your request` : open ? `${open} of ${entry.items.length} step(s) still without a change` : `all ${entry.items.length} step(s) done`];
+      const lastFailed = entry.lastCommand !== undefined && !/→ exit 0$/u.test(entry.lastCommand);
+      main = [entry.stage === 'start' ? `${plural(entry.items.length, 'step')}, written by the model; Forge checks they cover every part of your request` : open ? `${open} of ${entry.items.length} step(s) still without a change` : lastFailed ? "every step has a change, but the last command failed" : `all ${entry.items.length} step(s) done`];
       if (entry.stage === 'end' && open) row.classList.add('activity-failed');
       const list = document.createElement('ul');
       list.className = 'plan-items';
@@ -318,7 +329,7 @@ function activityRow(entry: Exclude<ActivityEntry, { kind: 'request' }>, added: 
       }
       main.push(list);
       // What the last command really returned, so the outcome is visible whatever the summary says.
-      if (entry.lastCommand) { notes.push(entry.lastCommand); if (!/→ exit 0$/u.test(entry.lastCommand)) row.classList.add('activity-failed'); }
+      if (entry.lastCommand) { notes.push(entry.lastCommand); if (lastFailed) row.classList.add('activity-failed'); }
       break;
     }
   }
