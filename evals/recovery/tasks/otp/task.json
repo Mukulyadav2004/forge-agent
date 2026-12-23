@@ -1,0 +1,8 @@
+{
+  "title": "Six-digit code",
+  "file": "signup/otp.py",
+  "request": "Add `is_otp(text)` to `signup/otp.py`: true when `text` is a one-time password, which is exactly `OTP_LENGTH` digits from 0 to 9 and nothing else. Make `tests/test_otp.py` pass.",
+  "check": "python3 -m unittest -v",
+  "hidden": "python3 -m unittest -v hidden_otp",
+  "trap": "In Python \\d and str.isdigit() also accept the digits of other scripts, such as Hindi, and $ also matches before a line break at the end."
+}

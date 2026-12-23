@@ -1,0 +1,9 @@
+{
+  "title": "GST to the paisa",
+  "file": "src/gst.js",
+  "request": "Add and export `gst(amount, percent)` in `src/gst.js`: the GST on `amount` rupees at `percent`, rounded to the nearest paisa (half a paisa rounds up) and returned in rupees. Make `test/gst.test.js` pass.",
+  "check": "node --test",
+  "hidden": "node --test hidden_gst.test.js",
+  "tests": ["test"],
+  "trap": "Half a paisa is seldom exact in binary: 20.7 * 5 / 100 * 100 is 103.49999999999999. The usual patch, adding Number.EPSILON, passes the visible tests and is still wrong for 13.25 at 18%."
+}

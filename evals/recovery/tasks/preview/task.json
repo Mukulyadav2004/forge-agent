@@ -1,0 +1,9 @@
+{
+  "title": "Message preview",
+  "file": "src/preview.js",
+  "request": "Add and export `preview(text, limit)` in `src/preview.js`: the first `limit` characters of a chat message, counted the way a reader sees them, followed by \"…\" only if something was left out. Make `test/preview.test.js` pass.",
+  "check": "node --test",
+  "hidden": "node --test hidden_preview.test.js",
+  "tests": ["test"],
+  "trap": "One emoji on the screen can be several characters in the string. slice() cuts them in half and [...text] still splits skin tones, families and flags."
+}

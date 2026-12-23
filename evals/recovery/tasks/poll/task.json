@@ -1,0 +1,8 @@
+{
+  "title": "Poll percentages that add up to 100",
+  "file": "poll/results.py",
+  "request": "Add `percentages(votes)` to `poll/results.py`: turn a list of vote counts into whole-number percentages that add up to exactly 100. Round every share down, then give the missing points, one each, to the shares that lost the largest fraction; when two lost the same fraction, the earlier one gets the point. Make `tests/test_results.py` pass.",
+  "check": "python3 -m unittest -v",
+  "hidden": "python3 -m unittest -v hidden_results",
+  "trap": "1, 4 and 7 of 12 votes all lose exactly a third of a point, but in floating point the three fractions differ in the last digits, so the point goes to the wrong share. Decimal has the same problem; whole-number remainders do not."
+}

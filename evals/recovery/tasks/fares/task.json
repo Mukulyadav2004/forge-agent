@@ -1,5 +1,6 @@
 {
   "title": "Whole-rupee fares",
+  "file": "fares/rates.py",
   "request": "Add `fare_for(km)` to `fares/rates.py`: charge `RATE_PER_KM` for each km, rounded to the nearest whole rupee. Make `tests/test_fares.py` pass.",
   "check": "python3 -m unittest -v",
   "hidden": "python3 -m unittest -v hidden_fares",

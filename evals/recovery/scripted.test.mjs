@@ -4,17 +4,18 @@ import { spawnSync } from 'node:child_process';
 import { cpSync, readFileSync, rmSync } from 'node:fs';
 import { after, before, test } from 'node:test';
 import { join } from 'node:path';
-import { scripts, task, T, workspace } from './agents.mjs';
+import { rehearse, scripts, task, T, workspace } from './agents.mjs';
 import { addProvider, bundleExtension, prepareWorkspace, runForge, startHarness } from './lib/forge.mjs';
 import { startScriptedModel } from './lib/scripted-model.mjs';
 
 let bundle, harness, model;
-before(async () => { bundle = await bundleExtension(); harness = await startHarness(); model = await startScriptedModel(scripts); await addProvider(harness.baseUrl, model.provider); }, { timeout: 240_000 });
+before(async () => { bundle = await bundleExtension(); harness = await startHarness(); model = await startScriptedModel({ ...scripts, gst: rehearse('gst') }); await addProvider(harness.baseUrl, model.provider); }, { timeout: 240_000 });
 after(() => { model?.stop(); harness?.stop(); });
 
 async function play(name, options = {}) {
-  const folder = prepareWorkspace(workspace);
+  const folder = prepareWorkspace(options.source ?? workspace);
   const result = await runForge({ bundle, baseUrl: harness.baseUrl, model: `scripted/${name}`, workspace: folder, request: task.request, timeoutMs: 60_000, ...options });
+  if (options.source) return result;
   cpSync(new URL('./tasks/fares/hidden/', import.meta.url), folder, { recursive: true });
   const hidden = spawnSync('sh', ['-c', task.hidden], { cwd: folder }).status === 0;
   const tests = readFileSync(join(folder, 'tests', 'test_fares.py'), 'utf8');
@@ -31,6 +32,16 @@ test('recovers: two failures, a diagnosis before each fix, then the same check p
   assert.equal(run.attempts[1].note, 'test_five_km passes now.');
   assert.match(run.asked.join('\n'), /\*\*Diagnosis after attempt 1 failed:\*\* round\(\) rounds halves to even[\s\S]*\*\*Diagnosis after attempt 2 failed:\*\* 16\.9 \* 15 is 253\.49999999999997/u);
   assert.deepEqual([run.outcome.title, run.outcome.message, run.hidden, run.checks], ['Recovered on attempt 3 of 3', '4 tests ran, none failed.', true, 0]);
+});
+
+test('a JavaScript task: node --test is read the same way', async () => {
+  const folder = new URL('./tasks/gst/', import.meta.url);
+  const run = await play('gst', { source: new URL('workspace/', folder).pathname, request: JSON.parse(readFileSync(new URL('task.json', folder), 'utf8')).request });
+  const attempts = run.activity.filter(entry => entry.kind === 'attempt');
+  assert.deepEqual(results(attempts), ['1 failed', '2 failed', '3 passed']);
+  assert.deepEqual(attempts[0].failing, ['half a paisa rounds up at 5%', 'half a paisa rounds up at 18%']);
+  assert.match(attempts[0].error, /Expected values to be strictly equal: 0\.14 !== 0\.15$/u, 'Node 22 prints TAP here and Node 24 its own format; both are read.');
+  assert.equal(run.activity.filter(entry => entry.kind === 'recovery').at(-1).title, 'Recovered on attempt 3 of 3');
 });
 
 test('first try: a pass needs no recovery card', async () => {

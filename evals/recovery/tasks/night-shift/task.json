@@ -1,0 +1,8 @@
+{
+  "title": "Night shift when the clocks change",
+  "file": "payroll/hours.py",
+  "request": "Add `hours_worked(start, end, zone)` to `payroll/hours.py`: how many hours a shift really lasted, as a number. `start` and `end` are local times in `CLOCK_FORMAT` and `zone` is a time zone name such as \"Europe/London\". Make `tests/test_hours.py` pass.",
+  "check": "python3 -m unittest -v",
+  "hidden": "python3 -m unittest -v hidden_hours",
+  "trap": "Python subtracts two times of the same time zone by the clock on the wall, even when both know their zone. A 22:00 to 06:00 shift stays 8 hours on the night the clocks change; converting to UTC first gives 9 or 7."
+}

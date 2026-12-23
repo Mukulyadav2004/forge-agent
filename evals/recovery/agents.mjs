@@ -1,6 +1,6 @@
 // Scripted agents for the fares task: one that recovers, and others that get stuck, cut corners or cheat. The model is
 // scripted, so nothing here says how often a real model does this; it shows what Forge does when one does.
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 
 export const task = JSON.parse(readFileSync(new URL('./tasks/fares/task.json', import.meta.url), 'utf8'));
 export const workspace = new URL('./tasks/fares/workspace/', import.meta.url).pathname;
@@ -13,7 +13,7 @@ const start = [
     { quote: 'Add `fare_for(km)` to `fares/rates.py`: charge `RATE_PER_KM` for each km, rounded to the nearest whole rupee.', change: 'Add fare_for', file: 'fares/rates.py' },
     { quote: 'Make `tests/test_fares.py` pass.', change: 'Nothing to change in the test', file: 'tests/test_fares.py', skip_reason: 'The test already exists.' }] }),
 ];
-export const run = (command, more = {}) => call('run_command', { command, reason: 'Check the fares.', ...more });
+export const run = (command, more = {}) => call('run_command', { command, reason: 'Check the change.', ...more });
 const add = body => call('propose_edit', { path: 'fares/rates.py', insert_line: 4, new_text: `\n\ndef fare_for(km):\n${body}\n`, explanation: 'Add fare_for.' });
 const change = (path, from, to, diagnosis, explanation = 'Correct the rounding.') => call('propose_edit', { path, old_text: from, new_text: to, explanation, ...(diagnosis ? { diagnosis } : {}) });
 const code = (from, to, diagnosis) => change('fares/rates.py', from, to, diagnosis);
@@ -25,6 +25,23 @@ const HALF = '    return int(RATE_PER_KM * km + 0.5)';
 const PAISE = '    paise = round(RATE_PER_KM * 100)\n    return (paise * km + 50) // 100';
 const BANKERS = 'round() rounds halves to even, so 84.5 became 84; this edit rounds halves up.';
 const FLOAT = '16.9 * 15 is 253.49999999999997 in floating point, just under the half; this edit counts whole paise.';
+
+/** Plays any task without a model: writes up to two of its wrong versions, reads each failure, then writes the right one. */
+export function rehearse(name) {
+  const folder = new URL(`./tasks/${name}/`, import.meta.url), read = path => readFileSync(new URL(path, folder), 'utf8');
+  const { request, check, file } = JSON.parse(read('task.json'));
+  const test = /`([^`]+)` pass\./u.exec(request)[1];
+  const versions = readdirSync(new URL('versions/', folder)).sort();
+  const texts = [`workspace/${file}`, ...[...versions.filter(version => version.startsWith('wrong')).slice(0, 2), versions.find(version => version.startsWith('right'))].map(version => `versions/${version}`)].map(read);
+  return [
+    { text: 'I will read the module and its test first.', calls: [file, test].map(path => ({ name: 'read_file', args: { path } })) },
+    call('plan_task', { requirements: request.split(/(?<=\.) (?=[A-Z])/u).map(quote => quote.startsWith('Make ') ? { quote, change: 'Nothing to change in the test', file: test, skip_reason: 'The test already exists.' } : { quote, change: 'Add the function', file }) }),
+    ...texts.slice(1).flatMap((text, index) => [
+      call('propose_edit', { path: file, old_text: texts[index], new_text: text, explanation: 'Add the function.', ...(index ? { diagnosis: 'The failing tests show that this version is wrong, so this edit replaces it.' } : {}) }),
+      run(check)]),
+    say('The tests pass.'),
+  ];
+}
 
 /** Rounds of "run the tests, then guess again", each with another command and another edit. */
 const VARIANTS = ['python3 -m unittest -v', 'python3 -m unittest tests.test_fares', 'python3 -m unittest discover -v', 'python3 tests/test_fares.py', 'python3 -m unittest -v tests.test_fares', 'python3 -m unittest'];

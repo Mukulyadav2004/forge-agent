@@ -110,7 +110,9 @@ export async function runForge({ bundle, baseUrl, model, workspace, request, set
   const folder = mkdtempSync(join(tmpdir(), 'forge-eval-run-'));
   const result = join(folder, 'result.json'), config = join(folder, 'options.json');
   writeFileSync(config, JSON.stringify({ bundle, baseUrl, model, workspace, request, settings, reviewer, timeoutMs, appRoot: editorRoot(), result }));
-  const child = spawn(process.execPath, [join(here, 'run-once.mjs'), config], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT; // set when this runs inside "node --test"; the agent's own "node --test" would then run nothing and pass
+  const child = spawn(process.execPath, [join(here, 'run-once.mjs'), config], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { output = (output + chunk).slice(-4000); });
   const guard = setTimeout(() => child.kill('SIGKILL'), timeoutMs + 30_000);
