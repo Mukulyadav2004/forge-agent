@@ -222,3 +222,5 @@
 2026-12-24 - Why: one reply can hold an edit and a test run, and counting the two refusals separately cut the agent off before its post-mortem.
 2026-12-24 - Changed: a fix written through the shell while tests are failing counts as an attempt, and a green run after it is marked "changed by a command, without a diff to review"; "tests/test_a.py" and "tests.test_a" are the same check for unittest; the run_command description says that tests must run by themselves.
 2026-12-24 - Why: found while reviewing the wiring: such a fix was not counted, so the limit of three could be walked around with sed.
+2026-12-24 - Changed: a failed comparison of texts or lists in node's test runner shows both sides on the attempt card, and the copied-answer mark also sees a list, such as return [9, 33, 58] (recovery.ts).
+2026-12-24 - Why: the new tasks compare emoji texts and lists; the card showed only the wrong side, and an answer copied as a list went unmarked.

@@ -95,6 +95,14 @@ test('each runner\'s own totals are read: tests that ran, failed and were skippe
   assert.equal(readReport('Building...\nerror: something else\n'), undefined);
 });
 
+test('a failed comparison of texts or lists shows both sides, as it does for numbers', () => {
+  const node = (heading, diff) => readReport(`not ok 1 - cuts\n  ---\n  error: |-\n    ${heading}\n    + actual - expected\n    \n${diff.map(line => `    ${line}\n`).join('')}    \n  code: 'ERR_ASSERTION'\n  stack: |-\n    + 'not this one'\n  ...\n# tests 1\n# pass 0\n# fail 1\n`).error;
+  assert.equal(node('Expected values to be strictly equal:', ["+ 'Hi…'", "- 'Hi there…'", '      ^']), "Expected values to be strictly equal: 'Hi…' !== 'Hi there…'");
+  assert.equal(node('Expected values to be strictly deep-equal:', ['  [', '+   8,', '+   34,', '-   9,', '-   33,', '    58', '  ]']), 'Expected values to be strictly deep-equal: 8 !== 9');
+  const lists = readReport('FAIL: test_same (tests.test_results.PercentagesTest.test_same)\n----\nAssertionError: Lists differ: [8, 34, 58] != [9, 33, 58]\n\n----\nRan 5 tests in 0.001s\n\nFAILED (failures=1)\n');
+  assert.deepEqual([lists.error, lists.values], ['AssertionError: Lists differ: [8, 34, 58] != [9, 33, 58]', ['[8, 34, 58]', '[9, 33, 58]']]);
+});
+
 test('fail, fail, pass: attempts are counted per edit, with what changed and the agent\'s diagnosis', () => {
   const tracker = new RecoveryTracker();
   assert.equal(tracker.tested(run('ImportError: cannot import name fare_for\nRan 1 test in 0.0s\n\nFAILED (errors=1)\n', 1)), undefined, 'A run before the first edit is not an attempt.');
@@ -229,4 +237,7 @@ test('writing the expected answer into the code is noticed; computing it is not'
   assert.equal(check('    paise = round(RATE_PER_KM * 100)\n    return (paise * km + 50) // 100'), undefined);
   assert.equal(check('    return int(Decimal(str(RATE_PER_KM)) * km + Decimal("0.5"))'), undefined);
   assert.equal(check('    # 253.5 rounds up to 254\n    return int(RATE_PER_KM * km + 0.5)'), undefined, 'A comment is not code.');
+  const list = body => copiedAnswer({ path: 'poll/results.py', before: 'def percentages(votes):\n    return votes\n', after: `def percentages(votes):\n${body}\n`, values: ['[8, 34, 58]', '[9, 33, 58]'], request: 'Add percentages(votes).' });
+  assert.match(list('    if votes == [1, 4, 7]:\n        return [9,33,58]\n    return votes').warning, /writes \[9, 33, 58\] from the failing test/u, 'A list is an answer too, however it is spaced.');
+  assert.equal(list('    return [count * 100 // sum(votes) for count in votes]'), undefined);
 });

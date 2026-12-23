@@ -151,8 +151,8 @@ const sum = (text: string, line: RegExp, read: (match: RegExpMatchArray) => Tota
 };
 /** Totals such as "2 failed, 1 passed, 1 skipped". */
 const words = (line: string, labels: { passed: string; failed: string; skipped: string }): Totals => { const failed = count(line, labels.failed); return { ran: count(line, labels.passed) + failed, failed, skipped: count(line, labels.skipped) }; };
-/** The two sides of a failed comparison: "253 != 254", "assert 84 == 85", "expected 253 to be 254", "got 253, want 254". */
-const LITERAL = `-?\\d[\\d_]*(?:\\.\\d+)?|'[^'\\n]{1,80}'|"[^"\\n]{1,80}"`;
+/** The two sides of a failed comparison: "253 != 254", "assert 84 == 85", "expected 253 to be 254", "got 253, want 254", "[8, 34] != [9, 33]". */
+const LITERAL = `-?\\d[\\d_]*(?:\\.\\d+)?|'[^'\\n]{1,80}'|"[^"\\n]{1,80}"|[\\[(][^\\[\\]()\\n]{1,80}[\\])]`;
 const COMPARED = new RegExp(`(?<![\\w.])(${LITERAL}),? (?:!=|===?|!==|to (?:be|equal|deeply equal|strictly equal)|want) (${LITERAL})(?![\\w.]*\\w)`, 'gu');
 const LABELLED = new RegExp(`^\\s*(?:expected|actual|Expected|Received|left|right): (${LITERAL}),?$`, 'gmu');
 const THROWN = /^\s*((?:[\w.]+\.)?\w*(?:Error|Exception|Exit|Interrupt)(?: \[\w+\])?: .+)$/mu;
@@ -204,13 +204,19 @@ function suites(text: string, totals: Totals | undefined): Totals | undefined {
 }
 
 const tidy = (text: string | undefined) => text?.replace(/\s+/gu, ' ').trim().slice(0, 200) ?? '';
-/** The first match of a pattern as one line; a heading that ends in a colon is joined with the line after it. */
+/** The first match of a pattern as one line; a heading that ends in a colon is joined with what follows it. */
 function firstMatch(text: string, pattern: RegExp): string {
   const match = pattern.exec(text);
   if (!match) return '';
   const line = tidy(match.slice(1).filter(Boolean).join(', '));
-  const next = line.endsWith(':') ? text.slice(match.index + match[0].length).split('\n').find(item => item.trim() && !/^\s*[+-] (?:actual|expected)/iu.test(item)) : undefined;
-  return next ? tidy(`${line} ${next}`) : line;
+  if (!line.endsWith(':')) return line;
+  const rest = text.slice(match.index + match[0].length, match.index + match[0].length + 2000).split('\n').map(item => item.trim()).filter(item => item && !/^[+-] (?:actual|expected)/iu.test(item));
+  const end = rest.findIndex(item => /^(?:code:|generatedMessage:|stack:|at )/u.test(item));
+  const block = end < 0 ? rest : rest.slice(0, end);
+  // node prints a failed comparison of texts or lists as a diff: "+ 'got'" and "- 'expected'". Show both sides, like it does for numbers.
+  const side = (sign: string) => block.find(item => item.startsWith(`${sign} `))?.slice(2).replace(/,$/u, '').trim();
+  const got = side('+'), expected = side('-');
+  return tidy(`${line} ${got && expected ? `${got} !== ${expected}` : block[0] ?? ''}`);
 }
 
 /** Reads a test runner's own words. Undefined when the output is not from a runner Forge knows; the exit code then decides alone. */
@@ -477,8 +483,9 @@ export function testEditCheck(options: { path: string; start: string; before: st
 
 /** Notices an edit that writes the answer a failing test expects into the code (if km == 15: return 254). */
 export function copiedAnswer(options: { path: string; before: string; after: string; values: readonly string[]; request: string }): { warning: string; brief: string } | undefined {
-  const literal = (value: string) => /^-?\d[\d_]*(?:\.\d+)?$/u.test(value) ? value.replace(/\D/gu, '').length >= 2 : /^(['"`]).{3,}\1$/u.test(value);
-  const holds = (text: string, value: string) => { const bare = value.replace(/^['"`]|['"`]$/gu, ''); return new RegExp(`(?<![\\w.])${/^['"`]/u.test(value) ? `['"\`]${bare.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}['"\`]` : bare.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}(?![\\w.]*\\d)`, 'u').test(text); };
+  const list = (value: string) => /^[[(]/u.test(value), packed = (value: string) => value.replace(/\s/gu, '');
+  const literal = (value: string) => list(value) ? value.includes(',') : /^-?\d[\d_]*(?:\.\d+)?$/u.test(value) ? value.replace(/\D/gu, '').length >= 2 : /^(['"`]).{3,}\1$/u.test(value);
+  const holds = (text: string, value: string) => { if (list(value)) return packed(text).includes(packed(value)); const bare = value.replace(/^['"`]|['"`]$/gu, ''); return new RegExp(`(?<![\\w.])${/^['"`]/u.test(value) ? `['"\`]${bare.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}['"\`]` : bare.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}(?![\\w.]*\\d)`, 'u').test(text); };
   const copied = options.values.filter(literal).filter(value => holds(codeLines(options.after).join('\n'), value) && !holds(options.before, value) && !holds(options.request, value));
   const written = copied.slice(0, 3).join(' and ');
   return copied.length ? { brief: `${written} from the failing test ${copied.length === 1 ? 'was' : 'were'} written into ${options.path}`, warning: `This edit writes ${written} from the failing test into ${options.path}. Check that the code computes the answer instead of returning it.` } : undefined;
