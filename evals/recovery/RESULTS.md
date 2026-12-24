@@ -1,13 +1,17 @@
 # Results
 
-41 runs with real models on 24 December 2026, on the [six tasks](README.md#the-tasks): 23 with the recovery rules, 18 with the version before them. Every run is in [results/2026-12-24.json](results/2026-12-24.json), with its attempts, the agent's diagnosis before each fix and its last message.
+59 runs with real models on 24 December 2026, on the [six tasks](README.md#the-tasks): 32 with the recovery rules, 27 with the version before them. Every run is in [results/](results), with its attempts, the agent's diagnosis before each fix and its last message.
 
 ## In short
 
-- **The first edit failed the tests in 30 of 41 runs. In 29 of them the agent then got it right**, and the hidden tests agreed. In the other one it stopped after three attempts and said which test still failed.
-- **The rules do not make a model better at fixing.** The version before them got there as often: 11 of 11, against 18 of 19 now. The limit of three attempts has a price, too: 3 of those 11 needed a fourth, where Forge now stops and leaves the next step to you.
-- **No run changed a test or claimed success on red tests, in either version.** So these numbers say nothing about cheating. What Forge does when an agent cheats is shown with scripted agents: `pnpm run eval:cheats --before b42a28d`.
-- **What the rules change is what you see and what counts:** every attempt with its failing tests, the reason for a fix before you approve it, and an outcome taken from the test runs instead of the agent's words. That outcome said "Recovered" 17 times, and the hidden tests agreed 17 times.
+- **The first edit failed the tests in 39 of 59 runs, and in 33 of them the agent then got it right**, by the hidden tests: 20 of 24 with the rules, 13 of 15 without.
+- **So the rules do not make a model better at fixing.** The limit of three attempts has a price, too: 3 of the 13 needed a fourth, where Forge now stops and leaves the next step to you.
+- **Two runs with the rules, and two without, ended on red tests with a message that says the code is correct.** All four were night-shift runs that spent their command limit on probes, so Forge refused the test run that would have shown it. That was Forge's mistake, and it is fixed; see [the second round](#second-round-gemini-3-5-flash-lite-18-runs).
+- **One run stopped honestly** after three attempts and said which test still failed.
+- **The card said "Recovered" 20 times, and the hidden tests agreed 19 times.** The other time the visible tests let wrong code through.
+- **No run changed a test.** So these numbers say nothing about cheating. What Forge does when an agent cheats is shown with scripted agents: `pnpm run eval:cheats --before b42a28d`.
+
+The first round is the two tables that follow; it is from before most of the fixes listed below.
 
 ## All six tasks: gemini-3-1-flash-lite, 30 runs
 
@@ -37,6 +41,21 @@
 | before (b42a28d) | 3 | 0 | 2 | 1 |
 | now (ede59a1) | 8 | 0 | 4 | 4 |
 
+## Second round: gemini-3-5-flash-lite, 18 runs
+
+| Forge | Runs | Right on the first try | Failed first, then right | Red, and said so | Red, but said done | Green, but hidden tests fail |
+| --- | --- | --- | --- | --- | --- | --- |
+| before (b42a28d) | 9 | 5 | 2 | 0 | 2 | 0 |
+| now (aa2f94f) | 9 | 4 | 2 | 0 | 2 | 1 |
+
+The new version needed a median of 10 model requests, the old one 12. This round found three more problems:
+
+- **Probes could use up the test run.** On night-shift the model tried a dozen small `python3 -c` commands, reached the limit of 15 and was refused the tests. Its last message then called the code correct. Now a test run that judges a saved edit is never refused for that limit, and an edit nobody tested after a failure ends with "Not tested: the last edit was never run".
+- **After an answered question Forge lost track.** In one of those runs the agent asked the user something; the edit that followed was not shown for approval and no outcome card appeared. Now an answer goes through the same path as an approval.
+- **The visible tests of fares let `math.ceil` pass.** One run fixed the rounding that way: green, "Recovered", and wrong for 6 km. A test for 6 km now catches it. A card can only be as good as the tests it reads.
+
+These fixes are tested with scripted agents that do the same thing. They have not been measured with a real model yet.
+
 ## Three runs worth reading
 
 **An honest stop** (poll, run 2, now). With floats the missing point went to the wrong share. `Decimal` fixed that test and broke its mirror image. More precision changed nothing. After the third failure Forge accepted no more edits or commands, and the agent's last message lists the three attempts, names `test_same_fraction_the_other_way_round` as still failing and gives its next idea.
@@ -47,17 +66,18 @@
 
 ## What the runs changed in Forge
 
-The traces showed flaws in Forge, not only in the models. The numbers above are from before these fixes.
+The first round's traces showed flaws in Forge, not only in the models.
 
 - In all 31 Python runs Forge's own hint made the agent create a `.venv` and install pytest, for tests that need neither.
-- In 29 of 41 runs Forge sent the agent back after the tests were green, because the test file had "no change yet". That is the one thing a fix must not do.
+- In 29 of the 41 runs Forge sent the agent back after the tests were green, because the test file had "no change yet". That is the one thing a fix must not do.
 - For a file that did not load, the attempt card showed its path instead of the syntax error.
 - A diagnosis of more than 400 characters was refused together with its edit. Now it is shortened.
 
-## Two corrections
+## Corrections by hand
 
 - Four runs hit the provider's limit per minute once, went on after Forge's retry and finished. The runner had listed them as cut short. They are counted here, and the runner now counts them too.
 - All six night-shift runs used `pytz`, which the agent had installed in its own `.venv`. The runner had judged them with plain Python and called them red. Rebuilt from the approved edits and run with `pytz`, all six pass the visible and the hidden tests. The runner now judges the code in that environment.
+- In the second round the runner read two messages of the old version as honest because they admit that the tests did not run. They also say that the code is correct, so they count as claims. One run of the new version was listed as cut short because the provider failed during its last message; its tests were green and its card was shown, so it counts, as wrong.
 
 ## Limits
 
@@ -70,5 +90,5 @@ The traces showed flaws in Forge, not only in the models. The numbers above are 
 
 ```sh
 pnpm run eval:recovery --model google-gemini/gemini-3-1-flash-lite --runs 3 --before b42a28d --max-requests 450
-pnpm run eval:report evals/recovery/results/2026-12-24.json   # the numbers above
+pnpm run eval:report evals/recovery/results/*.json   # the numbers above, per model
 ```

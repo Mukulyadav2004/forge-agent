@@ -18,7 +18,7 @@ An agent that tests its own edits is only as good as what it does on red. In For
 
 <sub>The card that closes a request, here from the scripted agent in <code>pnpm run test:recovery</code>.</sub>
 
-**Measured with real models.** In 23 runs with two small Gemini models the first edit failed the tests 19 times. 18 of those were right by the third attempt; one stopped and said what still failed. The version before these rules recovered as often, so the rules do not make a model better at fixing. They decide what you see, what counts as green, and when it stops. [Every run, the tasks and the limits](evals/recovery/RESULTS.md).
+**Measured with real models.** In 32 runs with two small Gemini models the first edit failed the tests 24 times. 20 of those ended right within three attempts. Of the other four, one stopped and said what still failed, one passed the visible tests with wrong code, and two used up their commands on probes and then claimed success on red tests, which led to the fixes described there. The version before these rules recovered about as often (13 of 15), so the rules do not make a model better at fixing. They decide what you see, what counts as green, and when it stops. [Every run, the tasks and the limits](evals/recovery/RESULTS.md).
 
 What the user gets to see when an agent does this (scripted agents, so it shows how Forge reacts, not how often a model behaves like this):
 
