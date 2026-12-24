@@ -15,6 +15,9 @@ export interface CommandResult {
   total_output_characters: number;
 }
 
+/** Colours and cursor moves of a terminal. Some projects switch them on for good (pytest --color=yes); here they only cost tokens. */
+const TERMINAL_CODES = /\u001b\[[\d;?]*[A-Za-z]|\u001b\][^\u0007]*\u0007/gu;
+
 /**
  * Runs one shell command (the user approved its exact text) in `cwd` and returns combined stdout/stderr.
  * Output keeps the first quarter and the last three quarters of `outputCharacters`, so errors at the end survive.
@@ -25,7 +28,7 @@ export function runCommand(options: { command: string; cwd: string; timeoutSecon
   const tailLimit = options.outputCharacters - headLimit;
   let head = '', tail = '', total = 0;
   const collect = (chunk: Buffer) => {
-    const text = chunk.toString('utf8');
+    const text = chunk.toString('utf8').replace(TERMINAL_CODES, '');
     total += text.length;
     if (head.length < headLimit) { const take = headLimit - head.length; head += text.slice(0, take); tail += text.slice(take); }
     else tail += text;

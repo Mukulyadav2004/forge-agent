@@ -119,7 +119,9 @@ export function suggestTestCommands(options: { paths: string[]; texts: Map<strin
     const interpreter = windows ? '.venv\\Scripts\\python.exe' : '.venv/bin/python';
     const withPytest = (lists: Map<string, string[]>) => [...lists].sort(([a], [b]) => Number(!/test/u.test(a)) - Number(!/test/u.test(b))).find(([, items]) => items.some(item => /^pytest\b/u.test(item)));
     const group = withPytest(tomlLists(pyproject, 'dependency-groups'));
-    const extra = withPytest(tomlLists(pyproject, 'project.optional-dependencies'));
+    // The same extras in a table of their own, or as "optional-dependencies.tests = [...]" under [project].
+    const dotted = [...tomlLists(pyproject, 'project')].flatMap(([name, items]): Array<[string, string[]]> => name.startsWith('optional-dependencies.') ? [[name.slice('optional-dependencies.'.length), items]] : []);
+    const extra = withPytest(new Map([...tomlLists(pyproject, 'project.optional-dependencies'), ...dotted]));
     const requirements = ['requirements-test.txt', 'requirements-dev.txt'].find(has);
     const project = has('pyproject.toml') || has('setup.py') || has('setup.cfg');
     if (options.unittest && !project && !requirements && !has('requirements.txt')) return [run(windows ? 'py' : 'python3')]; // nothing to install
