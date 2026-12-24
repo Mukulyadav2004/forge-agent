@@ -145,9 +145,11 @@ test('"make the tests pass" is done when they pass: nobody is sent back to chang
   assert.deepEqual(checklist.items.map(item => item.status), ['changed', 'changed']);
 });
 
-test('a typo in a probe is forgotten once the tests pass', async () => {
-  const run = await play('typo-in-a-probe');
-  assert.deepEqual([run.commands.map(entry => entry.exitCode), run.outcome.outcome, run.checks], [[1, 1, 0], 'recovered', 0]);
+test('a typo in a probe, or the first run behind a setup step, is forgotten once the tests pass', async () => {
+  for (const name of ['typo-in-a-probe', 'sets-up-first']) {
+    const run = await play(name);
+    assert.deepEqual([run.commands.map(entry => entry.exitCode), run.outcome.outcome, run.checks], [[1, 1, 0], 'recovered', 0], name);
+  }
 });
 
 test('an agent that never runs the tests it was asked to make pass is asked once', async () => {

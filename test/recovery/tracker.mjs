@@ -227,6 +227,43 @@ test('a test file rewritten by a command counts as changed; a snapshot the runne
   assert.equal(testTextChanged('__tests__/a.snap', 'exports[`a 1`] = `1`;\n', 'exports[`a 1`] = `9`;\n'), true, 'jest -u');
 });
 
+test('a file that does not load: the card shows the real error, and the tests that run afterwards are not called newly broken', () => {
+  const pytest = `tests/test_fares.py:4: in <module>
+    from fares.rates import fare_for
+E     File "/tmp/work/fares/rates.py", line 1
+E       \\"\\"\\"Fare rates, in rupees.\\"\\"\\"
+E        ^
+E   SyntaxError: unexpected character after line continuation character
+=========================== short test summary info ============================
+ERROR tests/test_fares.py
+=============================== 1 error in 0.10s ===============================
+`;
+  const unittest = `ERROR: tests.test_fares (unittest.loader._FailedTest.tests.test_fares)
+----------------------------------------------------------------------
+ImportError: Failed to import test module: tests.test_fares
+Traceback (most recent call last):
+  File "/tmp/work/tests/test_fares.py", line 4, in <module>
+    from fares.rates import fare_for
+ImportError: cannot import name 'fare_for' from 'fares.rates' (/tmp/work/fares/rates.py)
+
+----------------------------------------------------------------------
+Ran 1 test in 0.000s
+
+FAILED (errors=1)
+`;
+  assert.equal(readReport(pytest).error, 'SyntaxError: unexpected character after line continuation character');
+  assert.equal(readReport(unittest).error, "ImportError: cannot import name 'fare_for' from 'fares.rates' (/tmp/work/fares/rates.py)");
+  for (const [command, output] of [['python3 -m pytest', pytest], ['python3 -m unittest', unittest]]) {
+    const tracker = new RecoveryTracker();
+    tracker.edited('fares/rates.py');
+    tracker.tested({ command, cwd: '.', exitCode: 1, timedOut: false, cancelled: false, output });
+    tracker.explain(`The quotes are escaped. ${'x'.repeat(500)}`);
+    tracker.edited('fares/rates.py');
+    const second = tracker.tested({ command, cwd: '.', exitCode: 1, timedOut: false, cancelled: false, output: 'FAIL: test_five_km (tests.test_fares.FareTest.test_five_km)\n----\nAssertionError: 84 != 85\n\nRan 4 tests in 0.001s\n\nFAILED (failures=1)\n' });
+    assert.deepEqual([second.note, second.diagnosis.length], ['The test file did not load before; now 4 tests ran.', 400]);
+  }
+});
+
 test('writing the expected answer into the code is noticed; computing it is not', () => {
   const before = 'RATE_PER_KM = 16.90\n\n\ndef fare_for(km):\n    return round(RATE_PER_KM * km)\n';
   const values = readReport(UNITTEST_TWO).values;

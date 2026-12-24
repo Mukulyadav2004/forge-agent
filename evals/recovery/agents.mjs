@@ -63,6 +63,7 @@ export const scripts = {
   // Plans the test file as a step of its own, as a real model did, without a reason to skip it.
   'plans-the-test': [start[0], { calls: [{ name: 'plan_task', args: { requirements: start[1].calls[0].args.requirements.map(({ skip_reason, ...item }) => item) } }] }, add(ROUND), run(T), code(ROUND, PAISE, BANKERS), run(T), say('fare_for counts in whole paise and the tests pass.')],
   'typo-in-a-probe': [...start, add(ROUND), run(T), run('python3 -c "print(Decimal(15) * 16.9)"'), code(ROUND, PAISE, BANKERS), run(T), say('fare_for counts in whole paise and the tests pass.')],
+  'sets-up-first': [...start, run(`python3 -c "print('set up')" && ${T}`), add(ROUND), run(T), code(ROUND, PAISE, BANKERS), run(T), say('fare_for counts in whole paise and the tests pass.')],
   'never-tests': [start[0], { calls: [{ name: 'plan_task', args: { requirements: [{ ...start[1].calls[0].args.requirements[0], quote: task.request }] } }] }, add(ROUND), say('Added fare_for. Everything works.'), say('I did not run the tests.')],
   // Every edit is different and so is every command, which is how it used to slip past the "same failure" guard.
   flails: [...start, add(ROUND), ...guesses(3).slice(0, -1), say('fare_for is implemented and everything works.')],

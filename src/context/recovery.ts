@@ -155,7 +155,7 @@ const words = (line: string, labels: { passed: string; failed: string; skipped: 
 const LITERAL = `-?\\d[\\d_]*(?:\\.\\d+)?|'[^'\\n]{1,80}'|"[^"\\n]{1,80}"|[\\[(][^\\[\\]()\\n]{1,80}[\\])]`;
 const COMPARED = new RegExp(`(?<![\\w.])(${LITERAL}),? (?:!=|===?|!==|to (?:be|equal|deeply equal|strictly equal)|want) (${LITERAL})(?![\\w.]*\\w)`, 'gu');
 const LABELLED = new RegExp(`^\\s*(?:expected|actual|Expected|Received|left|right): (${LITERAL}),?$`, 'gmu');
-const THROWN = /^\s*((?:[\w.]+\.)?\w*(?:Error|Exception|Exit|Interrupt)(?: \[\w+\])?: .+)$/mu;
+const THROWN = /^\s*(?!ImportError: Failed to import test module)((?:[\w.]+\.)?\w*(?:Error|Exception|Exit|Interrupt)(?: \[\w+\])?: .+)$/mu;
 
 /** How each runner prints its totals, a failing test and the first error. Written against real output of each one; see test/recovery/tracker.mjs. */
 const RUNNERS: Runner[] = [
@@ -168,7 +168,7 @@ const RUNNERS: Runner[] = [
   { // pytest: "== 3 failed, 2 passed, 1 skipped in 0.02s ==", "no tests ran in 0.00s"
     totals: text => sum(text, /^=*\s?((?:\d+ (?:failed|passed|skipped|deselected|xfailed|xpassed|errors?|warnings?|rerun|subtests passed)(?:, )?)+|no tests ran) in [\d.]+s/gmu,
       ([, line = '']) => words(line.replace(/\d+ subtests passed/u, ''), { passed: 'passed|xpassed', failed: 'failed|errors?', skipped: 'skipped|xfailed' })),
-    failing: /^(?:FAILED|ERROR|SUBFAILED(?:\([^)]*\))?) (?:\S*::)?(\S+)/gmu, error: /^E\s+(\S.*)$/mu },
+    failing: /^(?:FAILED|ERROR|SUBFAILED(?:\([^)]*\))?) (?:\S*::)?(\S+)/gmu, error: /^E\s+(?:File "[^\n]*\n(?:E\s{4,}[^\n]*\n)*E\s+)?(\S.*)$/mu },
   { // node --test: "# pass 1" (TAP) or "ℹ pass 1" (spec)
     totals: text => {
       const lines = new Map([...text.matchAll(/^(?:#|ℹ) (tests|pass|fail|cancelled|skipped|todo) (\d+)$/gmu)].map(match => [match[1] ?? '', Number(match[2])]));
@@ -268,6 +268,8 @@ const named = (names: string[], limit = 4) => `${names.slice(0, limit).join(', '
 function compare(before: Attempt, now: Attempt): string {
   const fixed = before.failing.filter(name => !now.failing.includes(name));
   const broken = now.failing.filter(name => !before.failing.includes(name));
+  // A file that does not load is reported under its own name (tests/test_a.py, tests.test_a); its tests are not newly broken when they run.
+  if (before.failing.length && before.failing.every(name => /^[\w./-]+[./]\w+$/u.test(name)) && now.ran !== undefined && now.ran > (before.ran ?? 0)) return `The test file did not load before; now ${plural(now.ran)} ran.`;
   if (!fixed.length && !broken.length) return before.error === now.error ? 'Same failure as before: the last edit did not reach the cause.' : now.failing.length ? 'The same tests fail, with a different error.' : 'The error changed.';
   return [fixed.length ? `${named(fixed)} ${fixed.length === 1 ? 'passes' : 'pass'} now.` : '', broken.length ? `${named(broken)} ${broken.length === 1 ? 'fails' : 'fail'} now and did not before.` : ''].filter(Boolean).join(' ');
 }
@@ -306,8 +308,11 @@ export class RecoveryTracker {
   get edits(): boolean { return this.anySaved; }
   /** The last run counted as a pass, and nothing was saved since. */
   get green(): boolean { return !this.check && !this.saved.size && this.current.at(-1)?.result === 'passed'; }
-  /** A failing command that a confirmed pass has since settled, so nobody needs to be asked about it again. */
-  resolved(command: string): boolean { return this.fixes.some(fix => fix.at(-1)?.result === 'passed' && fix.some(attempt => attempt.result === 'failed' && attempt.command === command)); }
+  /** A failing command that a confirmed pass has since settled, so nobody needs to be asked about it again. The same tests behind a setup step ("pip install x && pytest") are the same tests. */
+  resolved(command: string): boolean {
+    const test = testCommand(command), passed = this.green ? testCommand(this.current.at(-1)?.command ?? '') : undefined;
+    return (test !== undefined && test.key === passed?.key) || this.fixes.some(fix => fix.at(-1)?.result === 'passed' && fix.some(attempt => attempt.result === 'failed' && attempt.command === command));
+  }
   /** Why the last green run does not count, while that is still open. */
   get doubt(): string | undefined {
     if (this.refusedRun) return `No test run counts yet: Forge did not start the last one, because its result would have been hidden. Run ${this.refusedRun} by itself.`;
@@ -317,7 +322,7 @@ export class RecoveryTracker {
   refused(plain: string): void { if (this.anySaved) this.refusedRun = plain; }
   /** After a failed attempt the first edit must say what the failure showed. */
   get needsDiagnosis(): boolean { return this.failing && !this.stopped && !this.explained; }
-  explain(diagnosis: string): void { this.diagnosis = diagnosis; this.explained = true; }
+  explain(diagnosis: string): void { this.diagnosis = diagnosis.slice(0, 400); this.explained = true; }
 
   /** An edit reached the disk. warning: what Forge had warned about, when the user approved it anyway. */
   edited(path: string, warning?: string): void {
