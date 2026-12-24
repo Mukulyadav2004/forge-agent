@@ -477,6 +477,14 @@ test('plan_task covers the user\'s words, the checklist tracks changed files, an
   assert.equal(checklistLine(plan, changed), 'Checklist: 4 of 5 requirement(s) have a change. Still open: "be documented alongside the other built-in commands" (planned: docs/cli.rst).');
   assert.equal(checklistLine(plan, new Set([...changed, 'docs/cli.rst'])), 'Checklist: all 5 requirement(s) have a change or a stated reason.');
   assert.equal(checklistLine(undefined, changed), '');
+  // A bug report mostly describes. Only what it asks for has to be planned; the rest comes back as a reminder instead of a refusal.
+  const bug = 'Fix issue #2809: `prompt(hide_input=True)` does not say why a value was rejected. The user only sees "Error: The value you entered was invalid.", even when the type gives a reason such as "Password must be at least 4 characters". Make `.venv/bin/python -m pytest` pass.';
+  const fix = { quote: '`prompt(hide_input=True)` does not say why a value was rejected', change: 'Show the reason', file: 'src/click/termui.py' };
+  assert.deepEqual(checkPlanCoverage(bug, [fix]), { ok: true, reminder: 'Keep in mind from the request: "The user only sees "Error: The value you entered was invalid.", even when the type gives a reason such as "Password must be at least 4 characters"."' });
+  assert.equal(checkPlanCoverage(bug, [{ ...fix, quote: bug }]).ok, true, 'One bug is one requirement, however long its report is.');
+  assert.match(checkPlanCoverage(`${bug} Add a line to CHANGES.rst.`, [fix]).message, /line, CHANGES \(in: "Add a line to CHANGES\.rst\."\)/u, 'A second thing to do is still missed.');
+  assert.match(checkPlanCoverage('The log is too long. It must be cut after 100 lines.', [{ ...fix, quote: 'The log is too long' }]).message, /after, lines/u);
+  assert.match(checkPlanCoverage(bug, [{ ...fix, quote: 'hides the reason' }]).message, /not in the user's request/u);
   // "Make the tests pass" asks for code. Only green tests settle it, and changing the test never does.
   const fares = 'Add `fare_for(km)` to `fares/rates.py`: charge `RATE_PER_KM` for each km. Make `tests/test_fares.py` pass.';
   const add = { quote: 'Add `fare_for(km)` to `fares/rates.py`: charge `RATE_PER_KM` for each km.', change: 'Add fare_for', file: 'fares/rates.py' };

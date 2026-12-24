@@ -11,14 +11,23 @@ export const PLAN_LIMITS = { max_items: 12, quote_characters: 300, max_quote_sha
 /** Common words that carry no requirement; a requirement word is a longer word not in this list. */
 const STOPWORDS = new Set(['that', 'this', 'with', 'from', 'into', 'must', 'should', 'would', 'could', 'have', 'also', 'which', 'their', 'them',
   'then', 'than', 'each', 'when', 'will', 'your', 'what', 'where', 'there', 'these', 'those', 'make', 'sure', 'please', 'other', 'like', 'some',
-  'only', 'very', 'such', 'more', 'most', 'just', 'does', 'been', 'being', 'were', 'they', 'well', 'onto', 'over', 'under', 'about']);
+  'only', 'very', 'such', 'more', 'most', 'just', 'does', 'been', 'being', 'were', 'they', 'well', 'onto', 'over', 'under', 'about', 'issue']);
 
 /** The user's words as shown back in a message: line breaks in the request become spaces, so a quote copied from it matches. */
 const oneLine = (text: string) => text.replace(/\s+/gu, ' ').trim();
 const normalize = (text: string) => text.toLowerCase().replace(/[“”"'`]/gu, '').replace(/\s+/gu, ' ').trim();
-const words = (text: string) => normalize(text).match(/[\p{L}\p{N}_-]{4,}/gu)?.filter(word => !STOPWORDS.has(word)) ?? [];
+/** The words that carry a requirement; "#2809" only says where it was reported. */
+const words = (text: string) => normalize(text).replace(/#\d+\b/gu, '').match(/[\p{L}\p{N}_-]{4,}/gu)?.filter(word => !STOPWORDS.has(word)) ?? [];
 /** The request split into its sentences (a comma does not end a part, so a list such as "A, B or C" stays whole). */
 const clauses = (request: string) => request.split(/(?<=[.!?;])\s+/u).map(part => part.trim().replace(/^(?:and|or|but)\s+/iu, '')).filter(part => words(part).length > 0);
+/** An instruction, or a sentence that says what has to be. */
+const IMPERATIVE = /^(?:(?:please|then|also|finally|now|next)\s+)*(?:add|allow|apply|build|call|change|check|clean|convert|copy|correct|count|create|define|delete|disable|display|document|drop|enable|ensure|expose|export|extend|extract|fix|format|give|handle|hide|ignore|implement|improve|include|introduce|keep|let|limit|list|load|log|make|mark|mask|migrate|move|name|normali[sz]e|open|parse|pass|print|provide|raise|read|refactor|register|reject|remove|rename|replace|report|resolve|return|reuse|rewrite|round|run|save|send|set|show|skip|sort|split|start|stop|store|strip|support|switch|test|throw|trim|turn|update|use|validate|warn|wrap|write)\b/iu;
+const OBLIGATION = /\b(?:must|should|shall|needs?|ha(?:s|ve) to|want|please|ensure|make sure|don't|do not)\b/iu;
+/** "It prints X even when Y" or "`zone` is a time zone name" describes; it is not something to do, so a plan need not quote it. */
+const asksFor = (clause: string) => {
+  const own = clause.replace(/`[^`]*`|"[^"]*"|“[^”]*”/gu, '…'); // code and quoted messages ("Password must be ...") are not the user's instructions
+  return IMPERATIVE.test(own) || OBLIGATION.test(own);
+};
 /** "Make tests/test_fares.py pass" asks for working code, not for a change to the test. */
 const asksForGreen = (text: string) => /\b(?:pass(?:es|ing)?|green|succeeds?)\b/iu.test(text) && /tests?\b|\btest_|\bspecs?\b/iu.test(text) && !/\b(?:add|write|create|extend|update|new|cover(?:ed)?)\b/iu.test(text);
 /** A plan step that is done when the tests pass, whatever happens to the test file; editing that file is never what it asks for. */
@@ -31,9 +40,10 @@ const wordKey = (text: string) => ` ${(normalize(text).match(/[\p{L}\p{N}_]+/gu)
 /**
  * The plan must cover the user's own words: each quote is part of the request (word for word, punctuation aside), no
  * quote takes over most of it, and every requirement word of the request appears in some quote. What is missing is
- * named as words, with the sentence they are in, so the model can add a requirement for that part.
+ * named as words, with the sentence they are in, so the model can add a requirement for that part. Sentences that only
+ * describe (most of a bug report) or that ask for passing tests need no requirement; the first kind comes back as a reminder.
  */
-export function checkPlanCoverage(request: string, items: PlanItem[]): { ok: true } | { ok: false; message: string } {
+export function checkPlanCoverage(request: string, items: PlanItem[]): { ok: true; reminder?: string } | { ok: false; message: string } {
   const text = normalize(request);
   if (!text) return { ok: true };
   const requestKey = wordKey(request);
@@ -41,14 +51,16 @@ export function checkPlanCoverage(request: string, items: PlanItem[]): { ok: tru
     const quote = normalize(item.quote);
     const key = wordKey(item.quote);
     if (!key.trim() || !requestKey.includes(key)) return { ok: false, message: `Requirement ${index + 1} quotes words that are not in the user's request: "${oneLine(item.quote).slice(0, 120)}". Copy the user's words for that part.` };
-    if (items.length === 1 && clauses(request).filter(part => !asksForGreen(part)).length > 1 && quote.length > text.length * PLAN_LIMITS.max_quote_share) {
+    if (items.length === 1 && clauses(request).filter(part => !asksForGreen(part) && asksFor(part)).length > 1 && quote.length > text.length * PLAN_LIMITS.max_quote_share) {
       return { ok: false, message: 'Split the request into one requirement per thing it asks for (for example the feature, its test and its documentation), each quoting the user\'s words for that part.' };
     }
   }
   const covered = new Set(items.flatMap(item => words(item.quote)));
-  const missing = new Set(words(request).filter(word => !covered.has(word)));
-  if (!missing.size) return { ok: true };
-  const parts = clauses(request).flatMap(part => {
+  const open = clauses(request).filter(part => !asksForGreen(part) && words(part).some(word => !covered.has(word)));
+  const described = open.filter(part => !asksFor(part));
+  const missing = new Set(open.filter(asksFor).flatMap(words).filter(word => !covered.has(word)));
+  if (!missing.size) return { ok: true, ...(described.length ? { reminder: `Keep in mind from the request: ${described.map(part => `"${oneLine(part).slice(0, 300)}"`).join(' ')}` } : {}) };
+  const parts = open.filter(asksFor).flatMap(part => {
     const named = [...new Set((oneLine(part).match(/[\p{L}\p{N}_-]{4,}/gu) ?? []).filter(word => missing.has(word.toLowerCase())))];
     return named.length ? [`${named.join(', ')} (in: "${oneLine(part).slice(0, 200)}")`] : [];
   });

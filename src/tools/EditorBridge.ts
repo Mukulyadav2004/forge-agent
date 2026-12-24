@@ -896,7 +896,7 @@ export class EditorBridge implements vscode.Disposable {
       this.plan = items;
       this.activityEvents.fire({ kind: 'plan', stage: 'start', items: this.plan.map(item => ({ quote: item.quote.slice(0, 300), change: item.change.slice(0, 300), file: item.file.slice(0, 400), ...(item.sibling ? { sibling: item.sibling.slice(0, 150) } : {}), status: item.skip_reason ? 'skipped' : 'planned', ...(item.skip_reason ? { note: item.skip_reason.slice(0, 300) } : {}) })) });
       const message = [`Plan recorded: ${this.plan.length} requirement(s). Each saved change is matched to its file; the checklist in later results shows what is still open.`,
-        ...footprints, footprints.length ? 'Follow the sibling: define, register, test and document your change where it does.' : ''].filter(Boolean).join('\n');
+        coverage.reminder ?? '', ...footprints, footprints.length ? 'Follow the sibling: define, register, test and document your change where it does.' : ''].filter(Boolean).join('\n');
       return { content: [{ type: 'text', text: message }], structuredContent: { status: 'recorded', requirements: this.plan.length, message } };
     });
     register('write_file', { description: 'Create a new file with its complete content, for example a new module or test file; folders are created as needed. The path must not exist: to change an existing file, read it and use propose_edit. The user reviews the new file like an edit; depending on a setting it is saved when they approve it, or staged for them to apply later, and the result says which.', inputSchema: WRITE_SHAPE, annotations: { readOnlyHint: true } }, async input => {
