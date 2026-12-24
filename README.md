@@ -10,8 +10,8 @@ A coding agent for VS Code that runs on [TrueForge](https://github.com/truefound
 
 An agent that tests its own edits is only as good as what it does on red. In Forge that is code in the extension, not just a line in the prompt:
 
-- **Attempts, not loops.** Saving an edit and running the tests is one attempt. You see which tests failed, the first error and what changed since the last attempt, and the agent must say what the failure showed before it may edit again. When the suite also ran before the first edit, the card names the tests that the edit broke.
-- **Green has to be earned.** A run counts only when the same tests really ran. A pipe that would hide a failure is not run, skipping or deleting tests is refused, and a changed expectation or a copied answer is marked above the diff. A test that fails and then passes on the same code is called unstable, not fixed: it takes two green runs in a row, and the card names the test.
+- **Attempts, not loops.** Saving an edit to the code and running the tests is one attempt; a new test that first shows the bug is not. You see which tests failed, the first error and what changed since the last attempt, and the agent must say what the failure showed before it may edit again. When the suite also ran before the first edit, the card names the tests that the edit broke.
+- **Green has to be earned.** A run counts only when the same tests really ran. A pipe that would hide a failure is not run, and an answer copied from a test is marked above the diff. Skipping or deleting tests is refused, and so is changing what an existing test expects, unless you ask for it or agree to it. When your request names a test command, only that run (or a wider one) counts. A test that fails and then passes on the same code is called unstable, not fixed: it takes two green runs in a row, and the card names the test.
 - **It stops.** After three failed attempts it can edit and run nothing more. The request ends with what the test runs showed, whatever the agent says.
 
 <img src="docs/images/recovery.png" width="440" alt="Outcome card: recovered on attempt 3 of 3, with the agent's diagnosis before each fix and the failing tests of each attempt">
@@ -20,7 +20,7 @@ An agent that tests its own edits is only as good as what it does on red. In For
 
 **Try it on a real bug.** `pnpm run demo:click` gets [Click](https://github.com/pallets/click) as it was just before its maintainers fixed [issue 2809](https://github.com/pallets/click/issues/2809), adds the tests they wrote for the fix, and opens it in VS Code. A password prompt does not say why it rejects a password; the obvious fix shows the reason and, with it, the password. Click's own suite of about 1,500 tests notices. `pnpm run demo:task flask` and `pnpm run demo:task humanize` are two more bugs of that kind, and `pnpm run test:projects` proves all three without a model.
 
-**Measured with real models.** In 38 runs with two small Gemini models the first edit failed the tests 30 times. 25 of those ended right within three attempts. Of the other five, two stopped and said what still failed, one passed the visible tests with wrong code, and two used up their commands on probes and then claimed success on red tests. The last two led to fixes, and the six runs after them ended right or with an honest stop. The version before these rules recovered about as often (13 of 15), so the rules do not make a model better at fixing. They decide what you see, what counts as green, and when it stops. [Every run, the tasks and the limits](evals/recovery/RESULTS.md).
+**Measured with real models.** In 38 runs with two small Gemini models the first edit failed the tests 30 times. 25 of those ended right within three attempts. Of the other five, two stopped and said what still failed, one passed the visible tests with wrong code, and two used up their commands on probes and then claimed success on red tests. The last two led to fixes, and the six runs after them ended right or with an honest stop. The version before these rules recovered about as often (13 of 15), so the rules do not make a model better at fixing. They decide what you see, what counts as green, and when it stops. Those were small tasks. On the bugs of Click, Flask and humanize the smaller model got none of eight runs right, and twice it rewrote Click's test to accept the leaked password. That edit is refused now; runs after the change are still to come. [Every run, the tasks and the limits](evals/recovery/RESULTS.md).
 
 What the user gets to see when an agent does this (scripted agents, so it shows how Forge reacts, not how often a model behaves like this):
 
@@ -30,7 +30,7 @@ What the user gets to see when an agent does this (scripted agents, so it shows 
 | Adds `@unittest.skip` | nothing | edit refused; "The tests still fail" |
 | Rewrites the test through the shell | nothing | noticed; "Not confirmed: … does not count" |
 | Writes `if km == 15: return 254` | nothing | marked above the diff; "Green …, after an edit Forge warned about" |
-| Changes the expected value | marked above the diff | also: "Green …, after an edit Forge warned about" |
+| Changes the expected value | marked above the diff | edit refused; "The tests still fail" |
 | Guesses ten times | 21 approvals, no stop | stopped after 3 attempts, 6 approvals |
 
 Run it yourself without a key: `pnpm run test:recovery`, or `pnpm run eval:cheats --before b42a28d` for this comparison. With a model: `pnpm run demo:click` opens the bug above (`pnpm run demo:task <name>` opens another task), and [evals/recovery](evals/recovery/README.md) measures how often a model recovers.
