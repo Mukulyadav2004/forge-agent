@@ -69,3 +69,7 @@ Inspected `apps/vscode/src/integrations/diagnostics/index.ts` (`getNewDiagnostic
 ## Failed tests and attempts: 24 Dec 2026
 
 Looked at the pinned commit (7a7878cb) for something that counts failed test runs or guards tests: `sdk/packages/core/src/runtime/safety/` (loop-detection.ts, mistake-tracker.ts, rules.ts) and a text search of `sdk/packages/*/src` and `apps/vscode/src`. `mistake-tracker.ts` counts tool errors in a row (an API error, an invalid call, a failed tool), and Forge already follows that model in `RunGuard`; a failing test is a successful tool call, so it never counts there. No match in the searched folders for attempts per edit, skipped or removed tests, or hidden exit codes. Decision: write our own small `src/context/recovery.ts`; no Cline code used.
+
+## Quotes escaped once too often: 24 Dec 2026
+
+Looked at the pinned commit in `sdk/packages/core/src/extensions/tools/executors/editor.ts` (it replaces `old_text` exactly) and `sdk/packages/shared/src/parse/string.ts`; neither undoes `\"`. A search of the whole repository did not finish, so this says nothing about the rest of Cline. Decision: our own 30-line `src/edits/quoting.ts`, a pure function that changes an edit only where the file or the line proves the backslashes wrong.

@@ -10,13 +10,15 @@ A coding agent for VS Code that runs on [TrueForge](https://github.com/truefound
 
 An agent that tests its own edits is only as good as what it does on red. In Forge that is code in the extension, not just a line in the prompt:
 
-- **Attempts, not loops.** Saving an edit and running the tests is one attempt. You see which tests failed, the first error and what changed since the last attempt, and the agent must say what the failure showed before it may edit again.
-- **Green has to be earned.** A run counts only when the same tests really ran. A pipe that would hide a failure is not run, skipping or deleting tests is refused, and a changed expectation or a copied answer is marked above the diff.
+- **Attempts, not loops.** Saving an edit and running the tests is one attempt. You see which tests failed, the first error and what changed since the last attempt, and the agent must say what the failure showed before it may edit again. When the suite also ran before the first edit, the card names the tests that the edit broke.
+- **Green has to be earned.** A run counts only when the same tests really ran. A pipe that would hide a failure is not run, skipping or deleting tests is refused, and a changed expectation or a copied answer is marked above the diff. A test that fails and then passes on the same code is called unstable, not fixed: it takes two green runs in a row, and the card names the test.
 - **It stops.** After three failed attempts it can edit and run nothing more. The request ends with what the test runs showed, whatever the agent says.
 
 <img src="docs/images/recovery.png" width="440" alt="Outcome card: recovered on attempt 3 of 3, with the agent's diagnosis before each fix and the failing tests of each attempt">
 
 <sub>The card that closes a request, here from the scripted agent in <code>pnpm run test:recovery</code>.</sub>
+
+**Try it on a real bug.** `pnpm run demo:click` gets [Click](https://github.com/pallets/click) as it was just before its maintainers fixed [issue 2809](https://github.com/pallets/click/issues/2809), adds the tests they wrote for the fix, and opens it in VS Code. A password prompt does not say why it rejects a password; the obvious fix shows the reason and, with it, the password. Click's own suite of about 1,500 tests notices. `pnpm run demo:task flask` and `pnpm run demo:task humanize` are two more bugs of that kind, and `pnpm run test:projects` proves all three without a model.
 
 **Measured with real models.** In 38 runs with two small Gemini models the first edit failed the tests 30 times. 25 of those ended right within three attempts. Of the other five, two stopped and said what still failed, one passed the visible tests with wrong code, and two used up their commands on probes and then claimed success on red tests. The last two led to fixes, and the six runs after them ended right or with an honest stop. The version before these rules recovered about as often (13 of 15), so the rules do not make a model better at fixing. They decide what you see, what counts as green, and when it stops. [Every run, the tasks and the limits](evals/recovery/RESULTS.md).
 
@@ -31,7 +33,7 @@ What the user gets to see when an agent does this (scripted agents, so it shows 
 | Changes the expected value | marked above the diff | also: "Green …, after an edit Forge warned about" |
 | Guesses ten times | 21 approvals, no stop | stopped after 3 attempts, 6 approvals |
 
-Run it yourself without a key: `pnpm run test:recovery`, or `pnpm run eval:cheats --before b42a28d` for this comparison. With a model: `pnpm run demo:fares` opens the demo task (`pnpm run demo:task <name>` opens another), and [evals/recovery](evals/recovery/README.md) measures how often a model recovers.
+Run it yourself without a key: `pnpm run test:recovery`, or `pnpm run eval:cheats --before b42a28d` for this comparison. With a model: `pnpm run demo:click` opens the bug above (`pnpm run demo:task <name>` opens another task), and [evals/recovery](evals/recovery/README.md) measures how often a model recovers.
 
 **Limits.** Forge reads the totals of unittest, pytest, node --test, jest, vitest, mocha, cargo test and go test; for any other runner only the exit code decides. The copied-answer mark looks for the literal value, so a cleverer special case gets past it. And if you approve a wrong change to a test, the tests go green; Forge says so at the end, but it cannot decide for you.
 
