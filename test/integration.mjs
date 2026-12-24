@@ -389,6 +389,20 @@ test('the overview suggests ready test commands from the project files, pinned b
   assert.deepEqual(suggest({}, [], 'darwin', ['README.md']), [], 'No test setup, no suggestion.');
 });
 
+test('tests written for Python\'s own unittest are run without an environment and without installing pytest', async () => {
+  const UNITTEST = 'import unittest\n\nfrom fares.rates import fare_for\n';
+  const overview = async (files, environments = []) => (await buildProjectOverview({ paths: Object.keys(files), environments, platform: 'darwin', readFile: async path => files[path] })).text;
+  const plain = await overview({ 'fares/rates.py': '', 'tests/__init__.py': '', 'tests/test_fares.py': UNITTEST });
+  assert.match(plain, /Run the tests with: python3 -m unittest -v \(/u);
+  assert.doesNotMatch(plain, /venv|pytest|No Python/u, 'Nothing is missing, so nothing is said to be missing.');
+  assert.match(await overview({ 'tests/test_fares.py': UNITTEST }), /Run the tests with: python3 -m unittest discover -s tests -v \(/u, 'A tests folder that is not a package has to be named.');
+  assert.match(await overview({ 'test_fares.py': UNITTEST }, ['.venv/bin/python']), /Run the tests with: \.venv\/bin\/python -m unittest -v \(/u, 'An existing environment is used.');
+  assert.match(await overview({ 'requirements.txt': 'requests\n', 'test_fares.py': UNITTEST }), /- \.venv\/bin\/python -m pip install -r requirements\.txt\n- \.venv\/bin\/python -m unittest -v\n/u, 'Other packages still need one.');
+  for (const [why, files] of [['a pytest test', { 'tests/test_a.py': 'import pytest\n' }], ['a plain function', { 'tests/test_a.py': 'def test_a():\n    assert True\n' }], ['a conftest', { 'tests/conftest.py': '', 'tests/test_a.py': UNITTEST }], ['one of each', { 'tests/test_a.py': UNITTEST, 'tests/test_b.py': 'def test_b():\n    assert True\n' }], ['a pytest setting', { 'pyproject.toml': '[tool.pytest.ini_options]\n', 'tests/test_a.py': UNITTEST }]]) {
+    assert.match(await overview(files), /-m pytest tests/u, why);
+  }
+});
+
 test('a long file read gets an outline of definitions or headings with line numbers', () => {
   const code = ['import click', '', '@click.command("routes")', '@with_appcontext', 'def routes_command() -> None:', '    pass', '', 'class FlaskGroup(AppGroup):', '    def __init__(self):', '        x = 1', 'export const run = async () => 1;'].join('\n');
   assert.equal(fileOutline('src/cli.py', code), ['3: @click.command("routes")', '5: def routes_command() -> None:', '8: class FlaskGroup(AppGroup):', '9: def __init__(self):', '11: export const run = async () => 1;'].join('\n'), 'Decorators with arguments, functions, classes and methods are kept; plain statements are not.');

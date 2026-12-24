@@ -103,7 +103,7 @@ function lockedRequirements(lock: string, group: string | null): string[] | unde
 }
 
 /** Ready-to-run test commands built from the project's own files, so a model copies a command instead of combining facts. */
-export function suggestTestCommands(options: { paths: string[]; texts: Map<string, string>; environments: string[]; platform: string }): string[] {
+export function suggestTestCommands(options: { paths: string[]; texts: Map<string, string>; environments: string[]; platform: string; /** The tests only need Python's own unittest. */ unittest?: boolean }): string[] {
   const { paths, texts } = options;
   const has = (path: string) => paths.includes(path);
   const pyproject = texts.get('pyproject.toml') ?? '';
@@ -111,7 +111,8 @@ export function suggestTestCommands(options: { paths: string[]; texts: Map<strin
   if (python) {
     const declared = /testpaths\s*=\s*\[([^\]]*)\]/u.exec(pyproject)?.[1]?.match(/[\w./-]+/gu) ?? /^testpaths\s*=\s*(.+)$/mu.exec(texts.get('pytest.ini') ?? texts.get('setup.cfg') ?? texts.get('tox.ini') ?? '')?.[1]?.trim().split(/\s+/u);
     const target = declared?.join(' ') ?? (paths.some(path => path.startsWith('tests/')) ? 'tests' : paths.some(path => path.startsWith('test/')) ? 'test' : '');
-    const run = (interpreter: string) => `${interpreter} -m pytest${target ? ` ${target}` : ''}`;
+    // unittest finds tests in a folder by itself only when the folder is a package.
+    const run = (interpreter: string) => options.unittest ? `${interpreter} -m unittest${!target || has(`${target}/__init__.py`) ? '' : ` discover -s ${target}`} -v` : `${interpreter} -m pytest${target ? ` ${target}` : ''}`;
     const existing = options.environments[0];
     if (existing) return [run(existing)];
     const windows = options.platform === 'win32';
@@ -121,11 +122,12 @@ export function suggestTestCommands(options: { paths: string[]; texts: Map<strin
     const extra = withPytest(tomlLists(pyproject, 'project.optional-dependencies'));
     const requirements = ['requirements-test.txt', 'requirements-dev.txt'].find(has);
     const project = has('pyproject.toml') || has('setup.py') || has('setup.cfg');
+    if (options.unittest && !project && !requirements && !has('requirements.txt')) return [run(windows ? 'py' : 'python3')]; // nothing to install
     // Group packages are listed by name: pip only understands --group from 25.1, and a new venv may ship an older pip.
     // A uv.lock pins them; an unpinned newer pytest can break a project's fixtures (Flask 3.1.3 with pytest 9.2).
     const lock = texts.get('uv.lock') ?? '';
     const packages = group ? [...(lockedRequirements(lock, null) ?? []), ...(lockedRequirements(lock, group[0]) ?? group[1])] : [];
-    const install = extra ? `-e ".[${extra[0]}]"` : group ? `${project ? '-e . ' : ''}${packages.filter(item => !item.includes('"')).map(item => `"${item}"`).join(' ')}` : requirements ? `${project ? '-e . ' : ''}-r ${requirements}` : `${project ? '-e . ' : ''}pytest`;
+    const install = extra ? `-e ".[${extra[0]}]"` : group ? `${project ? '-e . ' : ''}${packages.filter(item => !item.includes('"')).map(item => `"${item}"`).join(' ')}` : requirements ? `${project ? '-e . ' : ''}-r ${requirements}` : options.unittest ? (project ? '-e .' : '-r requirements.txt') : `${project ? '-e . ' : ''}pytest`;
     return [`${windows ? 'py' : 'python3'} -m venv .venv`, `${interpreter} -m pip install ${install}`, run(interpreter)];
   }
   const manifest = texts.get('package.json');
@@ -143,6 +145,14 @@ export function suggestTestCommands(options: { paths: string[]; texts: Map<strin
   if (has('go.mod')) return ['go test ./...'];
   if (/^test:/mu.test(texts.get('Makefile') ?? '')) return ['make test'];
   return [];
+}
+
+/** True when a sample of the test files uses Python's own unittest and nothing in the project mentions pytest. */
+async function usesPlainUnittest(options: { paths: string[]; readFile: (path: string) => Promise<string> }, texts: Map<string, string>): Promise<boolean> {
+  const tests = options.paths.filter(path => /(?:^|\/)test[^/]*\.py$/u.test(path)).slice(0, 5);
+  if (!tests.length || options.paths.some(path => /(?:^|\/)conftest\.py$/u.test(path)) || /pytest/u.test([...texts.values()].join('\n'))) return false;
+  const sources = await Promise.all(tests.map(path => options.readFile(path).catch(() => '')));
+  return sources.every(source => /^\s*(?:import|from) unittest\b/mu.test(source) && !/\bpytest\b/u.test(source));
 }
 
 /** The editor's automatic context for a new chat: where things are, and how the project says its tests run. */
@@ -169,9 +179,10 @@ export async function buildProjectOverview(options: {
     files.push({ path, startLine: excerpt.startLine, endLine: excerpt.endLine, origin: 'context' });
   }
   const python = options.paths.some(path => /\.py$|^(?:pyproject\.toml|setup\.cfg|requirements[\w-]*\.txt)$/u.test(path));
-  const environments = options.environments.length ? `\nPython environments in the workspace: ${options.environments.join(', ')}` : python ? '\nNo Python virtual environment was found inside the workspace.' : '';
+  const commands = suggestTestCommands({ paths: options.paths, texts, environments: options.environments, platform: options.platform ?? 'linux', unittest: await usesPlainUnittest(options, texts) });
+  // A single command without an environment needs none, so do not suggest that one is missing.
+  const environments = options.environments.length ? `\nPython environments in the workspace: ${options.environments.join(', ')}` : python && commands.length !== 1 ? '\nNo Python virtual environment was found inside the workspace.' : '';
   const tests = setup.length ? `How the project declares its tests (verify before running):\n${setup.join('\n\n')}` : 'No test configuration file was found at the workspace root.';
-  const commands = suggestTestCommands({ paths: options.paths, texts, environments: options.environments, platform: options.platform ?? 'linux' });
   const suggested = !commands.length ? '' : commands.length === 1
     ? `\nRun the tests with: ${commands[0]} (add a test file or -k <name> to focus; the user approves each command).`
     : `\nTo run the tests, first set up an environment inside the workspace, one approved command at a time:\n${commands.map(command => `- ${command}`).join('\n')}\n(add a test file or -k <name> to the last command to focus).`;
