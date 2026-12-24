@@ -112,6 +112,8 @@ export class RunGuard {
     if (this.identical === GUARD_LIMITS.identical_notice) return { notice: `You have made this exact ${name} call ${this.identical} times in a row. It will give the same result; try a different approach.` };
     return {};
   }
+  /** The next identical call is wanted, not a loop: running the same tests again shows whether a failure comes and goes. */
+  expectRepeat(): void { this.identical = 0; }
   /** After a call: errors in a row stop the turn at the limit; any success resets the count. */
   outcome(ok: boolean, latest = ''): { stop?: string } {
     this.errors = ok ? 0 : this.errors + 1;

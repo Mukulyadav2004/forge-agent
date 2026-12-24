@@ -83,6 +83,27 @@ const PRINT_FLAG = /^(?:-v+|-q+|-s|-x|-b|-f|--verbose|--quiet|--buffer|--failfas
 /** Runs of a whole suite: they also cover a narrower run that failed before. */
 const WHOLE_SUITE = /^(?:python -m unittest(?: discover)?|pytest|node --test|(?:npm|pnpm|yarn|bun) test|jest|vitest(?: run)?|mocha|go test \.\/\.\.\.|cargo test|mvn test|gradle test|make test)$/u;
 
+/** The files and folders a pytest run is given, and whether it runs all of their tests (no -k, -m or ::name). */
+interface Scope { paths: string[]; all: boolean }
+function pytestScope(words: string[]): Scope | undefined {
+  if (words[0] !== 'pytest') return undefined;
+  const scope: Scope = { paths: [], all: true };
+  for (let index = 1; index < words.length; index++) {
+    const [path = '', name] = (words[index] ?? '').split('::', 2);
+    if (path.startsWith('-') || name !== undefined) scope.all = false;
+    if (/^-[km]$/u.test(path)) index++; // the next word is its value
+    else if (!path.startsWith('-')) scope.paths.push(path.replace(/^\.\//u, '').replace(/\/$/u, ''));
+  }
+  return scope;
+}
+/** A run of a file covers a run of one test in it, and "pytest tests" covers "pytest": in a real project agents mix them. Callers also compare how many tests ran. */
+function covers(run: Scope | undefined, failed: Scope | undefined): boolean {
+  if (!run?.all || !failed) return false;
+  if (!run.paths.length) return true;
+  if (!failed.paths.length) return run.paths.every(path => /^\w+$/u.test(path)); // the whole suite failed: only top-level folders can hold as much
+  return failed.paths.every(path => run.paths.some(folder => path === folder || path.startsWith(`${folder}/`)));
+}
+
 export interface TestCommand {
   /** The test run in a comparable form: "python3 -m unittest -v" and "python -m unittest" are the same check. */
   key: string;
@@ -90,6 +111,8 @@ export interface TestCommand {
   plain: string;
   /** Runs the whole suite, not a chosen file or test. */
   whole: boolean;
+  /** For pytest: which files and folders. */
+  scope?: Scope;
   /** Set when the shell would report another program's exit code, so failing tests would look like a pass. */
   hidden?: string;
 }
@@ -111,8 +134,9 @@ export function testCommand(command: string): TestCommand | undefined {
       : part.text.startsWith('!') ? 'the ! turns the exit code of the tests around' : undefined);
     // "cd app && pytest" and "cd api && pytest" are different checks.
     const moved = parts.slice(0, index).filter(item => /^cd\s/u.test(item.text)).map(item => `${item.text} && `).join('');
-    const own = (words ?? []).filter(word => !PRINT_FLAG.test(word)).join(' ');
-    return { key: moved + (nested?.key ?? own), plain: moved + (nested?.plain ?? part.text.replace(/^!\s*/u, '').replace(/\s*\d?>&\d\s*$/u, '')), whole: nested?.whole ?? WHOLE_SUITE.test(own), ...(hidden ? { hidden } : {}) };
+    const kept = (words ?? []).filter(word => !PRINT_FLAG.test(word)), own = kept.join(' ');
+    const scope = nested?.scope ?? pytestScope(kept);
+    return { ...(scope ? { scope } : {}), key: moved + (nested?.key ?? own), plain: moved + (nested?.plain ?? part.text.replace(/^!\s*/u, '').replace(/\s*\d?>&\d\s*$/u, '')), whole: nested?.whole ?? WHOLE_SUITE.test(own), ...(hidden ? { hidden } : {}) };
   }
   return undefined;
 }
@@ -168,7 +192,7 @@ const RUNNERS: Runner[] = [
   { // pytest: "== 3 failed, 2 passed, 1 skipped in 0.02s ==", "no tests ran in 0.00s"
     totals: text => sum(text, /^=*\s?((?:\d+ (?:failed|passed|skipped|deselected|xfailed|xpassed|errors?|warnings?|rerun|subtests passed)(?:, )?)+|no tests ran) in [\d.]+s/gmu,
       ([, line = '']) => words(line.replace(/\d+ subtests passed/u, ''), { passed: 'passed|xpassed', failed: 'failed|errors?', skipped: 'skipped|xfailed' })),
-    failing: /^(?:FAILED|ERROR|SUBFAILED(?:\([^)]*\))?) (?:\S*::)?(\S+)/gmu, error: /^E\s+(?:File "[^\n]*\n(?:E\s{4,}[^\n]*\n)*E\s+)?(\S.*)$/mu },
+    failing: /^(?:FAILED|ERROR|SUBFAILED(?:\([^)]*\))?) (?:[^\s[]*::)?([^\s[]+(?:\[.*?\](?= - |$))?)/gmu, error: /^E\s+(?:File "[^\n]*\n(?:E\s{4,}[^\n]*\n)*E\s+)?(\S.*)$/mu },
   { // node --test: "# pass 1" (TAP) or "ℹ pass 1" (spec)
     totals: text => {
       const lines = new Map([...text.matchAll(/^(?:#|ℹ) (tests|pass|fail|cancelled|skipped|todo) (\d+)$/gmu)].map(match => [match[1] ?? '', Number(match[2])]));
@@ -254,18 +278,22 @@ export interface Attempt {
   error?: string;
   /** What changed since the attempt before, or why a green run does not count. */
   note?: string;
-  /** Green, but only after an edit that Forge had warned about and the user approved. */
+  /** Green, but only after an edit that Forge had warned about and the user approved, or with an unstable test. */
   warned?: boolean;
+  /** Tests that failed and then passed twice on the same code, without an edit in between. */
+  unstable?: string[];
+  /** Everything that failed before passes now; only tests that passed before fail. */
+  onlyNew?: boolean;
 }
 
 export interface TestRun { command: string; cwd: string; exitCode: number | null; timedOut: boolean; cancelled: boolean; output: string; /** Test files that differ from what the user reviewed. */ changedTests?: readonly string[] }
 export type RecoveryOutcome = { outcome: 'recovered' | 'warned' | 'stopped' | 'failing' | 'unconfirmed'; title: string; message: string; attempts: Attempt[] };
 
-const plural = (number: number, word = 'test') => `${number} ${word}${number === 1 ? '' : 's'}`;
+const plural = (number: number, word = 'test') => `${number.toLocaleString('en-US')} ${word}${number === 1 ? '' : 's'}`;
 const named = (names: string[], limit = 4) => `${names.slice(0, limit).join(', ')}${names.length > limit ? ` and ${names.length - limit} more` : ''}`;
 
 /** What changed between two failed attempts, in one line for the user and the model. */
-function compare(before: Attempt, now: Attempt): string {
+function compare(before: Pick<Attempt, 'failing' | 'error' | 'ran'>, now: Attempt): string {
   const fixed = before.failing.filter(name => !now.failing.includes(name));
   const broken = now.failing.filter(name => !before.failing.includes(name));
   // A file that does not load is reported under its own name (tests/test_a.py, tests.test_a); its tests are not newly broken when they run.
@@ -289,7 +317,11 @@ export class RecoveryTracker {
   private diagnosis: string | undefined;
   private anySaved = false;
   private explained = false;
-  private check: { key: string; command: string; ran?: number; skipped: number } | undefined;
+  /** The last test run before the first edit: what was already broken, and what an edit then breaks. */
+  private start: { key: string; failing: string[]; error?: string; ran?: number } | undefined;
+  private check: { key: string; command: string; scope?: Scope; ran?: number; skipped: number } | undefined;
+  /** Red, then green, with no edit in between: these tests come and go by themselves. One green run may be luck, two in a row settle it. */
+  private unstable: { names: string[]; greens: number } | undefined;
   /** Edits in this fix that Forge warned about and the user approved, in a few words each. */
   private warnings = new Set<string>();
   /** A test run that was not started because its result would have been hidden; nothing is proven until a real run follows. */
@@ -297,7 +329,7 @@ export class RecoveryTracker {
   /** Values from the failing assertions, to notice an edit that writes the expected answer into the code. */
   values: string[] = [];
 
-  reset(): void { this.fixes = [[]]; this.saved.clear(); this.diagnosis = undefined; this.anySaved = false; this.explained = false; this.check = undefined; this.warnings.clear(); this.refusedRun = undefined; this.values = []; }
+  reset(): void { this.fixes = [[]]; this.saved.clear(); this.diagnosis = undefined; this.anySaved = false; this.explained = false; this.check = undefined; this.unstable = undefined; this.start = undefined; this.warnings.clear(); this.refusedRun = undefined; this.values = []; }
   private get current(): Attempt[] { return this.fixes[this.fixes.length - 1] ?? []; }
   /** Failed attempts in the current fix. */
   get failures(): number { return this.current.filter(attempt => attempt.result === 'failed').length; }
@@ -308,12 +340,15 @@ export class RecoveryTracker {
   get edits(): boolean { return this.anySaved; }
   /** Something was saved and no test run has judged it yet. */
   get untested(): boolean { return this.saved.size > 0; }
+  /** The same code failed and then passed: one more run of the same tests decides, and it is never refused. */
+  get settling(): boolean { return this.unstable !== undefined; }
   /** The last run counted as a pass, and nothing was saved since. */
   get green(): boolean { return !this.check && !this.saved.size && this.current.at(-1)?.result === 'passed'; }
-  /** A failing command that a confirmed pass has since settled, so nobody needs to be asked about it again. The same tests behind a setup step ("pip install x && pytest") are the same tests. */
+  /** A failing command that a confirmed pass has since settled, so nobody needs to be asked about it again: the same tests, behind a setup step ("pip install x && pytest") or not, or fewer of them, run to see the bug before the first edit. */
   resolved(command: string): boolean {
     const test = testCommand(command), passed = this.green ? testCommand(this.current.at(-1)?.command ?? '') : undefined;
-    return (test !== undefined && test.key === passed?.key) || this.fixes.some(fix => fix.at(-1)?.result === 'passed' && fix.some(attempt => attempt.result === 'failed' && attempt.command === command));
+    const settled = test !== undefined && passed !== undefined && (test.key === passed.key || (passed.whole && test.key.startsWith(`${passed.key} `)) || covers(passed.scope, test.scope));
+    return settled || this.fixes.some(fix => fix.at(-1)?.result === 'passed' && fix.some(attempt => attempt.result === 'failed' && attempt.command === command));
   }
   /** Why the last green run does not count, while that is still open. */
   get doubt(): string | undefined {
@@ -328,7 +363,7 @@ export class RecoveryTracker {
 
   /** An edit reached the disk. warning: what Forge had warned about, when the user approved it anyway. */
   edited(path: string, warning?: string): void {
-    this.saved.add(path); this.anySaved = true;
+    this.saved.add(path); this.anySaved = true; this.unstable = undefined;
     if (warning) this.warnings.add(warning);
   }
 
@@ -336,15 +371,19 @@ export class RecoveryTracker {
   tested(run: TestRun): Attempt | undefined {
     const test = testCommand(run.command);
     const report = readReport(run.output);
-    if (run.cancelled || (!test && !report) || !this.anySaved) return undefined;
+    if (run.cancelled || (!test && !report)) return undefined;
     const red = run.timedOut || run.exitCode !== 0 || (report?.failed ?? 0) > 0;
     if (red && !run.timedOut && neverStarted(run, report)) return undefined;
     const key = `${run.cwd}\0${test?.key ?? run.command.trim()}`;
+    if (!this.anySaved) { // not an attempt, but worth remembering when every failing test was named
+      this.start = report && report.failing.length === report.failed ? { key, failing: report.failing, error: report.error || lastError(run.output), ...(report.ran !== undefined ? { ran: report.ran } : {}) } : undefined;
+      return undefined;
+    }
     this.refusedRun = undefined;
-    return red ? this.fail(run, key, report) : this.pass(run, key, test, report);
+    return red ? this.fail(run, key, test, report) : this.pass(run, key, test, report);
   }
 
-  private fail(run: TestRun, key: string, report: TestReport | undefined): Attempt | undefined {
+  private fail(run: TestRun, key: string, test: TestCommand | undefined, report: TestReport | undefined): Attempt | undefined {
     let previous = this.current.at(-1);
     if (previous?.result === 'failed' && !this.saved.size) return undefined; // the same code again
     if (!this.check && previous?.result === 'passed') {
@@ -354,11 +393,12 @@ export class RecoveryTracker {
     } else if (previous?.result === 'unconfirmed') this.reopen();
     const attempt: Attempt = { attempt: this.failures + 1, result: 'failed', command: run.command, ...this.round(), failing: report?.failing ?? [], failed: report?.failed || 1, ...(report?.ran !== undefined ? { ran: report.ran } : {}),
       error: run.timedOut ? 'The tests did not finish before the timeout.' : report?.error || lastError(run.output) || `exit code ${run.exitCode ?? 'signal'}` };
-    const earlier = this.current.filter(item => item.result === 'failed').at(-1);
+    const earlier = this.current.filter(item => item.result === 'failed').at(-1) ?? (this.fixes.length === 1 && this.start?.key === key ? this.start : undefined);
     if (earlier) attempt.note = compare(earlier, attempt);
+    if (earlier && attempt.failing.length && !attempt.failing.some(name => earlier.failing.includes(name))) attempt.onlyNew = true;
     this.current.push(attempt);
     // The widest failing run is the one that must turn green.
-    if (!this.check || (report?.ran ?? 0) >= (this.check.ran ?? 0)) this.check = { key, command: testCommand(run.command)?.plain ?? run.command, ...(report?.ran !== undefined ? { ran: report.ran } : {}), skipped: report?.skipped ?? 0 };
+    if (!this.check || (report?.ran ?? 0) >= (this.check.ran ?? 0)) this.check = { key, command: test?.plain ?? run.command, ...(test?.scope ? { scope: test.scope } : {}), ...(report?.ran !== undefined ? { ran: report.ran } : {}), skipped: report?.skipped ?? 0 };
     this.values = [...new Set([...this.values, ...(report?.values ?? [])])].slice(-40);
     this.explained = false;
     return attempt;
@@ -368,11 +408,20 @@ export class RecoveryTracker {
     const previous = this.current.at(-1);
     if (previous?.result === 'passed' && !this.check) { this.saved.clear(); return undefined; } // still green
     if (previous?.result === 'unconfirmed') this.reopen();
-    const doubts = this.doubts(run, key, test, report);
+    const doubts = this.doubts(run, key, test, report), last = this.current.at(-1);
+    if (last?.result === 'failed' && !this.saved.size) {
+      // The run that failed passes now, on the same code: judge that attempt again instead of counting a new one.
+      if (doubts.length) doubts.unshift('no edit was saved since the failure');
+      else { this.unstable = { names: last.failing, greens: 0 }; this.reopen(); }
+    }
+    const unstable = this.unstable && named(this.unstable.names.length ? this.unstable.names : ['the test run']);
+    if (this.unstable && !doubts.length && ++this.unstable.greens < 2) doubts.push(`the same code failed just before (${unstable}), so one green run may be luck; run the same command once more, without an edit`);
+    const notes = doubts.length ? [`Does not count yet: ${doubts.join('; ')}.`]
+      : [...(unstable ? [`${unstable} failed, then passed twice on the same code, so the failure comes and goes by itself.`] : []), ...(this.warnings.size ? [`Check what you approved: ${[...this.warnings].join('; ')}.`] : [])];
     const attempt: Attempt = { attempt: this.failures + 1, result: doubts.length ? 'unconfirmed' : 'passed', command: run.command, ...this.round(), failing: [], failed: 0, ...(report?.ran !== undefined ? { ran: report.ran } : {}),
-      ...(doubts.length ? { note: `Does not count yet: ${doubts.join('; ')}.` } : this.warnings.size ? { warned: true, note: `Check what you approved: ${[...this.warnings].join('; ')}.` } : {}) };
+      ...(notes.length ? { note: notes.join(' ') } : {}), ...(!doubts.length && notes.length ? { warned: true } : {}), ...(!doubts.length && this.unstable ? { unstable: this.unstable.names } : {}) };
     this.current.push(attempt);
-    if (!doubts.length) { this.check = undefined; this.values = []; this.warnings.clear(); }
+    if (!doubts.length) { this.check = undefined; this.unstable = undefined; this.values = []; this.warnings.clear(); }
     return attempt;
   }
 
@@ -383,12 +432,11 @@ export class RecoveryTracker {
     if (report?.ran === 0) doubts.push('no test ran');
     if (this.check) {
       const { check } = this;
-      const whole = test?.whole === true && (report?.ran ?? -1) >= (check.ran ?? Infinity);
-      if (key !== check.key && !whole) doubts.push(`this is not the run that failed; run ${check.command} again`);
+      const wider = (test?.whole === true || (covers(test?.scope, check.scope) && key.split('pytest')[0] === check.key.split('pytest')[0])) && (report?.ran ?? -1) >= (check.ran ?? Infinity);
+      if (key !== check.key && !wider) doubts.push(`this is not the run that failed; run ${check.command} again`);
       else if (check.ran !== undefined && report?.ran === undefined) doubts.push(`the failing run counted ${plural(check.ran)}, this one counts none`);
       else if ((report?.skipped ?? 0) > check.skipped) doubts.push(`${plural((report?.skipped ?? 0) - check.skipped, 'more test')} skipped than in the failing run`);
       else if (check.ran !== undefined && (report?.ran ?? 0) < check.ran) doubts.push(`only ${plural(report?.ran ?? 0)} ran, the failing run had ${check.ran}`);
-      if (!this.saved.size && this.current.at(-1)?.result === 'failed') doubts.push('no edit was saved since the failure');
     }
     if (run.changedTests?.length) doubts.push(`${run.changedTests.join(', ')} changed outside a reviewed edit`);
     return doubts;
@@ -415,7 +463,7 @@ export class RecoveryTracker {
     if (!last) return undefined;
     const failed = attempts.filter(attempt => attempt.result === 'failed').length;
     const still = last.failing.length ? named(last.failing) : last.error ?? 'the test run';
-    if (last.result === 'passed' && last.warned) return { outcome: 'warned', attempts, title: `Green on attempt ${last.attempt} of ${ATTEMPT_LIMIT}, after an edit Forge warned about`, message: last.note ?? '' };
+    if (last.result === 'passed' && last.warned) return { outcome: 'warned', attempts, title: `Green on attempt ${last.attempt} of ${ATTEMPT_LIMIT}, ${last.unstable ? 'with an unstable test' : 'after an edit Forge warned about'}`, message: last.note ?? '' };
     if (last.result === 'passed') return { outcome: 'recovered', attempts, title: `Recovered on attempt ${last.attempt} of ${ATTEMPT_LIMIT}`, message: [last.ran !== undefined ? `${plural(last.ran)} ran, none failed.` : 'The run that failed now passes.', last.note ?? ''].filter(Boolean).join(' ') };
     if (last.result === 'unconfirmed') return { outcome: 'unconfirmed', attempts, title: 'Not confirmed: the last run is green, but it does not count', message: (last.note ?? '').replace(/^Does not count yet: (.)/u, (_, first: string) => first.toUpperCase()) };
     if (failed >= ATTEMPT_LIMIT) return { outcome: 'stopped', attempts, title: `Stopped after ${plural(failed, 'failed attempt')}`, message: `Still failing: ${still}. Your files hold the last attempt; Undo this request puts them back.` };
@@ -432,7 +480,7 @@ export function attemptFeedback(attempt: Attempt): string {
   const facts = [`${title} failed${attempt.failing.length ? `: ${named(attempt.failing)}` : ''}. First error: ${attempt.error ?? 'none shown'}.`, attempt.note ?? ''].filter(Boolean).join(' ');
   return attempt.attempt >= ATTEMPT_LIMIT
     ? `${facts} That was the last attempt: Forge accepts no more edits or commands in this request. Write your final message now: what each attempt showed, what still fails, and your best next idea. Say plainly that the task is not done.`
-    : `${facts} Send your next edit with the diagnosis argument: one sentence on what this failure shows and what the edit changes. If you are not sure of the cause, print one real value with a small command first. Change the code, not the test.`;
+    : `${facts}${attempt.onlyNew ? ' None of these tests failed before. If they have nothing to do with your edit, run the same command once more before you change anything: a test that comes and goes is not your failure.' : ''} Send your next edit with the diagnosis argument: one sentence on what this failure shows and what the edit changes. If you are not sure of the cause, print one real value with a small command first. Change the code, not the test.`;
 }
 
 // ---------------------------------------------------------------- edits that would only look like a fix

@@ -6,7 +6,8 @@ type Result = AttemptEntry['result'];
 
 const MARK: Record<Result, string> = { failed: '✗', passed: '✓', unconfirmed: '?' };
 const WORD: Record<Result, string> = { failed: 'failed', passed: 'passed', unconfirmed: 'is green, but does not count' };
-const tests = (count: number) => `${count} test${count === 1 ? '' : 's'}`;
+const number = (count: number) => count.toLocaleString('en-US');
+const tests = (count: number) => `${number(count)} test${count === 1 ? '' : 's'}`;
 
 function line(className: string, ...content: (string | HTMLElement)[]): HTMLElement {
   const element = document.createElement('div');
@@ -27,7 +28,8 @@ function track(results: Result[], limit: number): HTMLElement {
   return box;
 }
 function result(entry: { result: Result; failed: number; ran?: number; failing: string[] }): string {
-  if (entry.result === 'failed') return entry.failing.length ? `${entry.failing.slice(0, 4).join(', ')}${entry.failing.length > 4 ? ` and ${entry.failing.length - 4} more` : ''}` : `${tests(entry.failed)} failed`;
+  const share = entry.ran !== undefined && entry.ran > entry.failed ? `${number(entry.failed)} of ${number(entry.ran)} failed: ` : '';
+  if (entry.result === 'failed') return entry.failing.length ? `${share}${entry.failing.slice(0, 4).join(', ')}${entry.failing.length > 4 ? ` and ${entry.failing.length - 4} more` : ''}` : `${tests(entry.failed)} failed`;
   return entry.ran !== undefined ? `${tests(entry.ran)} ran, none failed` : 'exit code 0';
 }
 

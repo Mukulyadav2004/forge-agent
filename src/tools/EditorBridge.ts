@@ -320,8 +320,8 @@ export class EditorBridge implements vscode.Disposable {
     return `${line ? `\n${line}` : ''}${unplanned}`;
   }
   /** Commands this request may still run; approvals beyond it are denied without asking the user. */
-  /** A test run that would judge a saved edit. It is never refused for the command limit: probes must not use up the run that shows whether the fix works. The user approves every edit, and three failures end the request, so this stays bounded. */
-  private testDue(command: string): boolean { return this.recovery.untested && testCommand(command) !== undefined; }
+  /** A test run that would judge a saved edit, or settle an unstable test. It is never refused for the command limit: probes must not use up the run that shows whether the fix works. The user approves every edit, and three failures end the request, so this stays bounded. */
+  private testDue(command: string): boolean { return (this.recovery.untested || this.recovery.settling) && testCommand(command) !== undefined; }
   isTestDue(argumentsJson: string): boolean {
     try { const command = (JSON.parse(argumentsJson) as { command?: unknown }).command; return typeof command === 'string' && this.testDue(command); } catch { return false; }
   }
@@ -818,9 +818,10 @@ export class EditorBridge implements vscode.Disposable {
       const changedTests = await this.changedTests(command);
       const attempt = this.recovery.tested({ command, cwd: where, exitCode: result.exit_code, timedOut: result.timed_out, cancelled: result.cancelled, output: result.output, changedTests });
       if (attempt) this.activityEvents.fire({ kind: 'attempt', limit: ATTEMPT_LIMIT, ...attempt });
+      if (attempt?.onlyNew || this.recovery.settling) this.guard.expectRepeat();
       const fixing = attempt ? attemptFeedback(attempt)
         : changedTests.length ? `${changedTests.join(', ')} no longer matches what the user reviewed: it changed outside a reviewed edit. A green test run does not count until you put it back with propose_edit.`
-        : this.recovery.failing && result.exit_code !== 0 && testCommand(command) ? 'No edit was saved since the last failed attempt, so this is the same failure again. Change the code, or print one real value with a small command to find the cause.' : '';
+        : this.recovery.failing && result.exit_code !== 0 && testCommand(command) ? 'No edit was saved since the last failed attempt, and the tests still fail. Change the code, or print one real value with a small command to find the cause.' : '';
       const missing = await this.missingToolHint(result.output, result.exit_code);
       // The same failure twice in a row means the last change did not touch the cause: point at the code to compare with.
       const signature = result.exit_code ? failureSignature(result.output) : '';

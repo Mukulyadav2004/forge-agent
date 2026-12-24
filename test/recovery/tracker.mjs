@@ -74,6 +74,8 @@ test('each runner\'s own totals are read: tests that ran, failed and were skippe
   assert.deepEqual(readReport(UNITTEST_SKIPPED), { ran: 0, failed: 0, skipped: 2, failing: [], values: [] }, 'A skipped test did not run, although unittest counts it.');
   const pytest = readReport("E   AssertionError: 253 != 254\n=========================== short test summary info ============================\nFAILED tests/test_a.py::A::test_bad - AssertionError: 253 != 254\nFAILED tests/test_a.py::A::test_err - ValueError: boom\n==================== 2 failed, 2 passed, 1 skipped in 0.02s ====================\n");
   assert.deepEqual([pytest.ran, pytest.failed, pytest.skipped, pytest.failing, pytest.error], [4, 2, 1, ['test_bad', 'test_err'], 'AssertionError: 253 != 254']);
+  const named = readReport("FAILED tests/test_utils.py::test_echo_via_pager[test6- less ] - AssertionError: assert 'a' == 'b'\nFAILED tests/test_number.py::test_metric[[9.999, '', 2]-10]\nFAILED tests/test_urls.py::test_auth[http://:p@d.test] - ValueError: [1] - no\n3 failed, 1494 passed in 3.61s\n");
+  assert.deepEqual(named.failing, ['test_echo_via_pager[test6- less ]', "test_metric[[9.999, '', 2]-10]", 'test_auth[http://:p@d.test]'], 'The names of pytest cases can hold spaces, brackets and colons.');
   assert.equal(readReport('1 passed, 4 deselected in 0.00s\n').ran, 1);
   assert.equal(readReport('no tests ran in 0.00s\n').ran, 0);
   const tap = readReport("not ok 2 - rounds up\n  ---\n  error: |-\n    Expected values to be strictly equal:\n    \n    253 !== 254\n    \n  expected: 254\n  actual: 253\n  ...\n# tests 3\n# suites 0\n# pass 1\n# fail 1\n# cancelled 0\n# skipped 1\n# todo 0\n");
@@ -171,6 +173,72 @@ test('a doubtful green run is settled by running the failing check again, and a 
   // Green on a narrow run, then red on the whole suite with no edit in between: the first pass was not the whole story.
   assert.equal(tracker.tested(run(UNITTEST_ONE, 1)).attempt, 2);
   assert.equal(tracker.failing, true);
+});
+
+const PYTEST = (failing, passed) => `${failing.map(name => `FAILED tests/test_a.py::${name} - AssertionError: assert 1 == 2\n`).join('')}${failing.length ? `${failing.length} failed, ` : ''}${passed} passed in 0.10s\n`;
+test('in a pytest project a wider run counts for a narrower one, and only then', () => {
+  const after = (failed, command, passed) => {
+    const tracker = new RecoveryTracker();
+    tracker.edited('a.py'); tracker.tested(run(PYTEST(['test_x'], 4), 1, failed)); tracker.edited('a.py');
+    return tracker.tested(run(PYTEST([], passed), 0, command)).result;
+  };
+  const FILE = '.venv/bin/python -m pytest tests/test_a.py';
+  for (const [failed, command] of [[`${FILE} -k "one and two" -q`, FILE], [`${FILE}::test_x`, `${FILE} -v`], [FILE, 'pytest tests'], [FILE, 'pytest'], ['pytest', 'pytest ./tests/'], ['pytest tests', 'pytest']]) assert.equal(after(failed, command, 5), 'passed', `${failed} → ${command}`);
+  for (const [failed, command, passed] of [[FILE, 'pytest tests', 4], [FILE, 'pytest tests/test_b.py', 9], [FILE, 'pytest tests/unit', 9], [FILE, `${FILE} -k other`, 9], ['pytest', 'pytest tests/test_new.py', 9], ['pytest', 'pytest tests/new', 9], [FILE, 'cd api && pytest tests', 9]]) assert.equal(after(failed, command, passed), 'unconfirmed', `${failed} → ${command}`);
+});
+
+test('a run before the first edit is not an attempt, but it shows what the first edit repaired and what it broke', () => {
+  const S = '.venv/bin/python -m pytest', first = (before, after, command = S) => { const tracker = new RecoveryTracker(); assert.equal(tracker.tested(run(...before, S)), undefined); tracker.edited('a.py'); return tracker.tested(run(...after, command)); };
+  const goal = [PYTEST(['test_goal'], 9), 1];
+  const broke = first(goal, [PYTEST(['test_old'], 9), 1]);
+  assert.deepEqual([broke.attempt, broke.note, broke.onlyNew], [1, 'test_goal passes now. test_old fails now and did not before.', true]);
+  assert.equal(first(goal, goal).note, 'Same failure as before: the last edit did not reach the cause.');
+  assert.equal(first([PYTEST([], 10), 0], [PYTEST(['test_old'], 9), 1]).note, 'test_old fails now and did not before.', 'Everything was green before the edit.');
+  assert.equal(first(goal, [PYTEST(['test_old'], 2), 1], `${S} tests/test_b.py`).note, undefined, 'Another run is not comparable.');
+  assert.equal(first(['FAILED tests/test_a.py::test_goal - x\n2 failed, 8 passed in 0.10s\n', 1], [PYTEST(['test_old'], 9), 1]).note, undefined, 'A failure without a name could be the same one.');
+});
+
+test('a narrower run that failed before the first edit is settled when a wider one passes', () => {
+  const tracker = new RecoveryTracker(), FILE = '.venv/bin/python -m pytest tests/test_a.py';
+  tracker.tested(run(PYTEST(['test_x'], 4), 1, FILE));
+  tracker.edited('a.py');
+  assert.equal(tracker.resolved(FILE), false);
+  tracker.tested(run(PYTEST([], 5), 0, '.venv/bin/python -m pytest'));
+  assert.deepEqual([FILE, `${FILE} -k "one and two"`, '.venv/bin/python -m pytest tests/test_b.py', 'python3 -m unittest tests.test_c', 'npm run lint'].map(command => tracker.resolved(command)), [true, true, true, false, false]);
+  tracker.reset(); tracker.edited('a.py'); tracker.tested(run(PYTEST([], 5), 0, FILE));
+  assert.deepEqual([FILE, '.venv/bin/python -m pytest', 'pytest tests/test_b.py'].map(command => tracker.resolved(command)), [true, false, false], 'One file says nothing about the rest.');
+  tracker.reset(); tracker.edited('a.py'); tracker.tested(run(UNITTEST_OK, 0));
+  assert.deepEqual(['python3 -m unittest tests.test_fares', 'python3 -m pytest tests'].map(command => tracker.resolved(command)), [true, false]);
+});
+
+test('a test that fails and then passes on the same code: two green runs in a row settle it, and the card says so', () => {
+  const S = '.venv/bin/python -m pytest', tracker = new RecoveryTracker();
+  tracker.edited('a.py');
+  assert.equal(tracker.tested(run(PYTEST(['test_goal'], 9), 1, S)).onlyNew, undefined);
+  tracker.explain('The goal needs another branch.'); tracker.edited('a.py');
+  const flaky = tracker.tested(run(PYTEST(['test_pager'], 9), 1, S));
+  assert.deepEqual([flaky.attempt, flaky.result, flaky.onlyNew], [2, 'failed', true]);
+  assert.match(attemptFeedback(flaky), /None of these tests failed before\. If they have nothing to do with your edit, run the same command once more/u);
+  assert.equal(tracker.settling, false);
+  const once = tracker.tested(run(PYTEST([], 10), 0, S));
+  assert.deepEqual([once.attempt, once.result, once.diagnosis, tracker.settling, tracker.green], [2, 'unconfirmed', 'The goal needs another branch.', true, false], 'The same attempt, judged again.');
+  assert.match(attemptFeedback(once), /the same code failed just before \(test_pager\), so one green run may be luck; run the same command once more/u);
+  assert.equal(tracker.outcome().outcome, 'unconfirmed');
+  const twice = tracker.tested(run(PYTEST([], 10), 0, S));
+  assert.deepEqual([twice.attempt, twice.result, twice.unstable, twice.files, tracker.settling, tracker.failing], [2, 'passed', ['test_pager'], ['a.py'], false, false]);
+  const { outcome, title, message, attempts } = tracker.outcome();
+  assert.deepEqual([outcome, title, message, attempts.map(item => item.result)], ['warned', 'Green on attempt 2 of 3, with an unstable test', 'test_pager failed, then passed twice on the same code, so the failure comes and goes by itself.', ['failed', 'passed']]);
+
+  // Red again after one green run, and an edit in between: both start over.
+  tracker.reset(); tracker.edited('a.py');
+  for (const output of [[['test_goal'], 9], [[], 10], [['test_goal'], 9], [[], 10]]) tracker.tested(run(PYTEST(...output), output[0].length ? 1 : 0, S));
+  assert.deepEqual([tracker.outcome().outcome, tracker.failures], ['unconfirmed', 0]);
+  tracker.edited('a.py');
+  assert.deepEqual([tracker.tested(run(PYTEST([], 10), 0, S)).unstable, tracker.outcome()?.outcome], [undefined, undefined], 'New code that passes at once is not an unstable test.');
+  // A narrower green run says nothing about the failure.
+  tracker.reset(); tracker.edited('a.py'); tracker.tested(run(PYTEST(['test_goal'], 9), 1, S));
+  assert.match(tracker.tested(run(PYTEST([], 3), 0, `${S} tests/test_b.py`)).note, /^Does not count yet: no edit was saved since the failure; this is not the run that failed/u);
+  assert.equal(tracker.settling, false);
 });
 
 test('green after an edit Forge warned about is not called a recovery, and a refused run proves nothing', () => {
