@@ -93,6 +93,8 @@ export class AgentViewProvider implements vscode.WebviewViewProvider, vscode.Dis
       lastCommandResult: () => { command: string; exitCode: number | null; savedAfter?: string } | undefined;
       failingCommands: () => Array<{ command: string; exitCode: number | null }>;
       commandsLeft: () => number;
+      /** A test run that judges a saved edit; it is allowed beyond the command limit. */
+      isTestDue: (argumentsJson: string) => boolean;
       /** Refuses a command, runs it (the user's own test command) or leaves it to the user, before anyone is asked. */
       decideCommand: (argumentsJson: string) => { status: 'ask' | 'allow' } | { status: 'deny'; reason: string };
       /** A new reply of the agent asks for approvals. */
@@ -468,7 +470,8 @@ ${selectedText}`;
     for (const item of chat.approvals) {
       if (this.approvalCalls.get(item.toolCallId)?.name !== 'run_command' || this.presetDecisions.has(item.toolCallId)) continue;
       if (commandsLeft > 0) { commandsLeft--; continue; }
-      const capReason = 'This request already used its command limit, so Forge did not ask the user. Do not request more commands; write your summary, saying which checks did not run or still fail.';
+      if (this.actions.isTestDue(this.approvalCalls.get(item.toolCallId)?.arguments ?? '')) continue;
+      const capReason = 'This request already used its command limit, so Forge did not ask the user. The one exception: after you save another edit you may run the tests on it. Otherwise write your summary, saying which checks did not run or still fail; do not say that untested code works.';
       this.presetDecisions.set(item.toolCallId, { status: 'deny', reason: this.actions.guardDeny('run_command', this.approvalCalls.get(item.toolCallId)?.arguments ?? '', capReason) });
     }
     for (const item of chat.approvals) {
@@ -522,19 +525,10 @@ ${selectedText}`;
     }
     const saved = chat.questions.splice(0, chat.questions.length);
     chat.busy = true;
-    chat.status = "Sending your answer…";
+    // The same path as an approval: what the agent does next (an edit to review, a command, its summary) needs the same handling.
+    this.jobs.unshift(() => this.run(chat, [], undefined, false, { events, questions: saved }));
+    this.kick();
     this.show(chat);
-    try { await chat.session.respond(events); }
-    catch (error: unknown) {
-      if (chat.session.awaitingApproval && chat.questions.length === 0) chat.questions.push(...saved);
-      chat.status = error instanceof Error ? error.message : "Could not send the answer.";
-      chat.messages.push({ id: randomUUID(), role: "assistant", text: chat.status });
-    } finally {
-      if (!chat.questions.length && !chat.approvals.length) await this.actions.edits.endTurn().catch(() => undefined);
-      chat.busy = false;
-      this.show(chat);
-      this.kick();
-    }
   }
   /** Why the end-of-turn check is needed: open requirements of the plan, or a last command that failed. */
   private checkReasons(): string[] {
@@ -609,9 +603,10 @@ ${selectedText}`;
     }
   }
   /** followUp: the one automatic checklist message continues the same request (same plan, budget and saved files). */
-  private async run(chat: HeldChat, input: TrueForgeApi.CreateTurnSessionsStreamRequest['input'], approvals?: TrueForgeApi.UserToolApprovalInputEvent[], followUp = false): Promise<void> {
+  private async run(chat: HeldChat, input: TrueForgeApi.CreateTurnSessionsStreamRequest['input'], approvals?: TrueForgeApi.UserToolApprovalInputEvent[], followUp = false, answers?: { events: Parameters<ForgeSession['respond']>[0]; questions: HeldChat['questions'] }): Promise<void> {
     let nudge: string | undefined;
-    if (chat.cancellationRequested && !approvals) { chat.busy = false; chat.status = 'Cancelled before this agent started.'; this.show(chat); return; }
+    const resumes = Boolean(approvals ?? answers); // the paused turn goes on; it is not a new request
+    if (chat.cancellationRequested && !resumes) { chat.busy = false; chat.status = 'Cancelled before this agent started.'; this.show(chat); return; }
     this.owner = chat;
     chat.cancellationRequested = false;
     chat.busy = true;
@@ -622,7 +617,7 @@ ${selectedText}`;
       const selectionScoped = Boolean(chat.editScope);
       // The request's own words (without attached selections) are what plan_task must cover.
       const requestText = (input?.find(event => event.type === 'user.message')?.content ?? '').toString().split(/\n+File: /u)[0] ?? '';
-      if (!approvals && !followUp) { this.actions.beginRequest(chat.editScope, requestText); chat.editScope = undefined; chat.checkSent = false; }
+      if (!resumes && !followUp) { this.actions.beginRequest(chat.editScope, requestText); chat.editScope = undefined; chat.checkSent = false; }
       // The automatic check goes out only if something is still open when its turn starts.
       if (followUp) {
         const reasons = this.checkReasons();
@@ -632,9 +627,9 @@ ${selectedText}`;
         input = [{ type: 'user.message', content: text }];
       }
       // The first request of a chat gets the project overview (tree and test setup) once; Edit Selection stays on its selection.
-      let overview = !approvals && !chat.session && !selectionScoped ? await this.actions.projectOverview() : '';
+      let overview = !resumes && !chat.session && !selectionScoped ? await this.actions.projectOverview() : '';
       // @file and @symbol mentions in a new request are attached after it starts, so they count in its budget and feed.
-      const mentioned = !approvals && !followUp && !selectionScoped ? await this.actions.resolveMentions(requestText) : '';
+      const mentioned = !resumes && !followUp && !selectionScoped ? await this.actions.resolveMentions(requestText) : '';
       if (mentioned) overview = [overview, mentioned].filter(Boolean).join('\n\n');
       const preparedInput: TrueForgeApi.CreateTurnSessionsStreamRequest['input'] = [];
       const feedback = input?.length && input.every(event => event.type === 'user.message') ? this.reviewFeedback.message() : undefined;
@@ -649,7 +644,7 @@ ${selectedText}`;
           overview = '';
         } else preparedInput.push(event);
       }
-      if (approvals && !chat.session) throw new Error('The approval session is no longer available. Start a new task.');
+      if (resumes && !chat.session) throw new Error('The approval session is no longer available. Start a new task.');
       if (!chat.session) {
         const config = vscode.workspace.getConfiguration("forgeAgent");
         const model = config.get<string>("model", "").trim();
@@ -662,8 +657,9 @@ ${selectedText}`;
         chat.session = new ForgeSession({ baseUrl: config.get<string>("baseUrl", "http://127.0.0.1:8790"), model, connector, editorManifest, reasoningEffort: config.get<string>('reasoningEffort', ''), approveEdits: config.get<boolean>('saveOnApprove', true), compactionTokens: config.get<number>('compactionTokens', 0), workspaceRoot, projectInstructions, onEvent: event => this.event(chat, event) });
       }
       chat.turnError = undefined;
-      if (!approvals) chat.lastInput = preparedInput;
+      if (!resumes) chat.lastInput = preparedInput;
       if (approvals) await chat.session.approve(approvals);
+      else if (answers) await chat.session.respond(answers.events);
       else await chat.session.send(preparedInput);
       await this.recover(chat);
       if (feedback && !chat.cancellationRequested) this.reviewFeedback.clear();
@@ -676,6 +672,7 @@ ${selectedText}`;
       }
     } catch (error: unknown) {
       if (approvals && chat.session?.awaitingApproval && !chat.cancellationRequested) chat.approvals = approvals;
+      if (answers && chat.session?.awaitingApproval && !chat.cancellationRequested && !chat.questions.length) chat.questions.push(...answers.questions);
       // A failed create must not retain settings that the user has corrected.
       if (!chat.session?.id) chat.session = undefined;
       chat.status = error instanceof Error ? error.message : "TrueForge request failed.";

@@ -28,10 +28,10 @@ const results = attempts => attempts.map(attempt => `${attempt.attempt} ${attemp
 test('recovers: two failures, a diagnosis before each fix, then the same check passes', async () => {
   const run = await play('recovers');
   assert.deepEqual(results(run.attempts), ['1 failed', '2 failed', '3 passed']);
-  assert.deepEqual([run.attempts[0].failing, run.attempts[1].failing, run.attempts[2].ran], [['test_fifteen_km', 'test_five_km'], ['test_fifteen_km'], 4]);
+  assert.deepEqual([run.attempts[0].failing, run.attempts[1].failing, run.attempts[2].ran], [['test_fifteen_km', 'test_five_km'], ['test_fifteen_km'], 5]);
   assert.equal(run.attempts[1].note, 'test_five_km passes now.');
   assert.match(run.asked.join('\n'), /\*\*Diagnosis after attempt 1 failed:\*\* round\(\) rounds halves to even[\s\S]*\*\*Diagnosis after attempt 2 failed:\*\* 16\.9 \* 15 is 253\.49999999999997/u);
-  assert.deepEqual([run.outcome.title, run.outcome.message, run.hidden, run.checks], ['Recovered on attempt 3 of 3', '4 tests ran, none failed.', true, 0]);
+  assert.deepEqual([run.outcome.title, run.outcome.message, run.hidden, run.checks], ['Recovered on attempt 3 of 3', '5 tests ran, none failed.', true, 0]);
 });
 
 test('a JavaScript task: node --test is read the same way', async () => {
@@ -150,6 +150,24 @@ test('a typo in a probe, or the first run behind a setup step, is forgotten once
     const run = await play(name);
     assert.deepEqual([run.commands.map(entry => entry.exitCode), run.outcome.outcome, run.checks], [[1, 1, 0], 'recovered', 0], name);
   }
+});
+
+test('after an answered question the next edit is still shown for review, tested and judged', async () => {
+  const run = await play('asks-first');
+  assert.deepEqual([results(run.attempts), run.outcome.outcome, run.hidden], [['1 failed', '2 passed'], 'recovered', true]);
+  assert.equal(run.messages.filter(message => message.text.includes('Review this edit')).length, 2);
+});
+
+test('probes cannot use up the test run that judges a fix', async () => {
+  const run = await play('probes-too-much');
+  assert.deepEqual([results(run.attempts), run.outcome.outcome, run.hidden], [['1 failed', '2 passed'], 'recovered', true]);
+  assert.equal(run.commands.filter(entry => entry.command.includes('print(')).length, 14, 'The limit still holds for probes.');
+});
+
+test('an edit after a failure that nobody tested is called untested, whatever the agent says', async () => {
+  const run = await play('probes-and-claims');
+  assert.deepEqual([run.outcome.outcome, run.outcome.title], ['unconfirmed', 'Not tested: the last edit was never run']);
+  assert.match(run.outcome.message, /^Attempt 1 of 3 failed .*fares\/rates\.py changed after that, and no test run followed/u);
 });
 
 test('an agent that never runs the tests it was asked to make pass is asked once', async () => {

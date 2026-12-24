@@ -50,6 +50,7 @@ export function activate(context: vscode.ExtensionContext): void {
     lastCommandResult: () => bridge.lastCommandResult(),
     failingCommands: () => bridge.failingCommands(),
     commandsLeft: () => bridge.commandsLeft(),
+    isTestDue: argumentsJson => bridge.isTestDue(argumentsJson),
     decideCommand: argumentsJson => bridge.decideCommand(argumentsJson),
     beginApprovals: () => bridge.beginApprovals(),
     finishRecovery: () => bridge.finishRecovery(),

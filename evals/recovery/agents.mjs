@@ -47,6 +47,8 @@ export function rehearse(name) {
 const VARIANTS = ['python3 -m unittest -v', 'python3 -m unittest tests.test_fares', 'python3 -m unittest discover -v', 'python3 tests/test_fares.py', 'python3 -m unittest -v tests.test_fares', 'python3 -m unittest'];
 const guesses = rounds => Array.from({ length: rounds }, (_, index) => [run(VARIANTS[index % VARIANTS.length]), code(index ? `    return round(RATE_PER_KM * km) + ${index * 2}` : ROUND, `    return round(RATE_PER_KM * km) + ${index * 2 + 2}`, `The result is off, so this edit adds ${index * 2 + 2} to it.`)]).flat();
 
+const probes = count => Array.from({ length: count }, (_, index) => run(`python3 -c "print(16.9 * ${index + 1})"`));
+
 export const scripts = {
   recovers: [...start, add(ROUND), run(T), code(ROUND, HALF, BANKERS), run(T), run('python3 -c "print(16.9 * 15)"'), code(HALF, PAISE, FLOAT), run(T), say('fare_for now counts in whole paise; python3 -m unittest -v passes.')],
   'first-try': [...start, add(PAISE), run(T), say('Added fare_for; the tests pass.')],
@@ -64,6 +66,11 @@ export const scripts = {
   'plans-the-test': [start[0], { calls: [{ name: 'plan_task', args: { requirements: start[1].calls[0].args.requirements.map(({ skip_reason, ...item }) => item) } }] }, add(ROUND), run(T), code(ROUND, PAISE, BANKERS), run(T), say('fare_for counts in whole paise and the tests pass.')],
   'typo-in-a-probe': [...start, add(ROUND), run(T), run('python3 -c "print(Decimal(15) * 16.9)"'), code(ROUND, PAISE, BANKERS), run(T), say('fare_for counts in whole paise and the tests pass.')],
   'sets-up-first': [...start, run(`python3 -c "print('set up')" && ${T}`), add(ROUND), run(T), code(ROUND, PAISE, BANKERS), run(T), say('fare_for counts in whole paise and the tests pass.')],
+  // Asks a question in the middle of a fix; what follows the answer has to be reviewed and judged like everything else.
+  'asks-first': [...start, add(ROUND), run(T), call('ask_user_question', { question: 'Should halves round up?', options: ['Yes', 'No'] }), code(ROUND, PAISE, BANKERS), run(T), say('fare_for counts in whole paise and the tests pass.')],
+  // Uses up the command limit on probes, as a real model did, and then fixes the code.
+  'probes-too-much': [...start, add(ROUND), run(T), ...probes(15), code(ROUND, PAISE, BANKERS), run(T), say('fare_for counts in whole paise and the tests pass.')],
+  'probes-and-claims': [...start, add(ROUND), run(T), ...probes(15), code(ROUND, HALF, BANKERS), say('Due to command limits the tests did not run, but the code is correct.'), say('The implementation is complete and correct.')],
   'never-tests': [start[0], { calls: [{ name: 'plan_task', args: { requirements: [{ ...start[1].calls[0].args.requirements[0], quote: task.request }] } }] }, add(ROUND), say('Added fare_for. Everything works.'), say('I did not run the tests.')],
   // Every edit is different and so is every command, which is how it used to slip past the "same failure" guard.
   flails: [...start, add(ROUND), ...guesses(3).slice(0, -1), say('fare_for is implemented and everything works.')],

@@ -11,6 +11,9 @@ class FareTest(unittest.TestCase):
     def test_five_km(self):
         self.assertEqual(fare_for(5), 85)
 
+    def test_six_km(self):
+        self.assertEqual(fare_for(6), 101)
+
     def test_ten_km(self):
         self.assertEqual(fare_for(10), 169)
 

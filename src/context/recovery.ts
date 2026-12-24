@@ -306,6 +306,8 @@ export class RecoveryTracker {
   get stopped(): boolean { return this.failures >= ATTEMPT_LIMIT; }
   /** An edit of this request is on disk. */
   get edits(): boolean { return this.anySaved; }
+  /** Something was saved and no test run has judged it yet. */
+  get untested(): boolean { return this.saved.size > 0; }
   /** The last run counted as a pass, and nothing was saved since. */
   get green(): boolean { return !this.check && !this.saved.size && this.current.at(-1)?.result === 'passed'; }
   /** A failing command that a confirmed pass has since settled, so nobody needs to be asked about it again. The same tests behind a setup step ("pip install x && pytest") are the same tests. */
@@ -417,6 +419,7 @@ export class RecoveryTracker {
     if (last.result === 'passed') return { outcome: 'recovered', attempts, title: `Recovered on attempt ${last.attempt} of ${ATTEMPT_LIMIT}`, message: [last.ran !== undefined ? `${plural(last.ran)} ran, none failed.` : 'The run that failed now passes.', last.note ?? ''].filter(Boolean).join(' ') };
     if (last.result === 'unconfirmed') return { outcome: 'unconfirmed', attempts, title: 'Not confirmed: the last run is green, but it does not count', message: (last.note ?? '').replace(/^Does not count yet: (.)/u, (_, first: string) => first.toUpperCase()) };
     if (failed >= ATTEMPT_LIMIT) return { outcome: 'stopped', attempts, title: `Stopped after ${plural(failed, 'failed attempt')}`, message: `Still failing: ${still}. Your files hold the last attempt; Undo this request puts them back.` };
+    if (this.saved.size) return { outcome: 'unconfirmed', attempts, title: 'Not tested: the last edit was never run', message: `Attempt ${failed} of ${ATTEMPT_LIMIT} failed (${still}). ${named([...this.saved])} changed after that, and no test run followed, so nothing shows that it is fixed.` };
     return { outcome: 'failing', attempts, title: `The tests still fail after attempt ${failed} of ${ATTEMPT_LIMIT}`, message: `Still failing: ${still}.` };
   }
 }

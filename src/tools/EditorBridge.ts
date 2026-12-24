@@ -320,6 +320,11 @@ export class EditorBridge implements vscode.Disposable {
     return `${line ? `\n${line}` : ''}${unplanned}`;
   }
   /** Commands this request may still run; approvals beyond it are denied without asking the user. */
+  /** A test run that would judge a saved edit. It is never refused for the command limit: probes must not use up the run that shows whether the fix works. The user approves every edit, and three failures end the request, so this stays bounded. */
+  private testDue(command: string): boolean { return this.recovery.untested && testCommand(command) !== undefined; }
+  isTestDue(argumentsJson: string): boolean {
+    try { const command = (JSON.parse(argumentsJson) as { command?: unknown }).command; return typeof command === 'string' && this.testDue(command); } catch { return false; }
+  }
   commandsLeft(): number { return Math.max(0, COMMAND_LIMITS.per_request - this.commandsRun); }
   /** Requirements of this request's plan that have no change and no stated reason. "Make the tests pass" is not one: the recovery rules judge it, and nobody should be told to change the test for it. */
   openRequirements(): PlanItem[] { return (this.plan ?? []).filter(item => itemStatus(item, this.changedPaths) === 'open' && !waitsForGreen(item)); }
@@ -787,7 +792,7 @@ export class EditorBridge implements vscode.Disposable {
     });
     register('run_command', { description: 'Run one non-interactive shell command in the workspace, such as a test, lint or type check, after the user approves its exact text. Prefer the narrowest command that checks your change (for example one test file). Run tests by themselves: behind a pipe, "||" or ";" their exit code would be hidden, so such a run is refused. Returns the exit code, duration and combined output; long output keeps the start and the end. There is no input, so prompts, servers and watch modes run until the timeout. Commands can change files and Forge cannot undo that, so stage source edits with propose_edit rather than editing through commands.', inputSchema: { command: z.string().min(1).max(COMMAND_LIMITS.command_characters), cwd: z.string().max(500).default('.').describe('Workspace-relative folder to run in; defaults to the workspace root.'), timeout_seconds: z.number().int().min(1).max(COMMAND_LIMITS.timeout_seconds_max).default(COMMAND_LIMITS.timeout_seconds_default), reason: z.string().min(1).max(300).describe('One short sentence telling the user why this command is needed; shown in the approval and the activity feed.') }, annotations: { readOnlyHint: false } }, async ({ command, cwd, timeout_seconds, reason }, extra) => {
       if (this.editScope !== undefined) throw new Error(`This is an inline edit of ${this.editScope}; commands are not part of it. Stage the edit, then tell the user which check to run.`);
-      if (this.commandsRun >= COMMAND_LIMITS.per_request) throw new Error(`This request already ran ${COMMAND_LIMITS.per_request} commands, the limit per request. Stop running commands; tell the user what to run or what is missing, and they can ask you to continue.`);
+      if (this.commandsRun >= COMMAND_LIMITS.per_request && !this.testDue(command)) throw new Error(`This request already ran ${COMMAND_LIMITS.per_request} commands, the limit per request. Stop running commands; tell the user what to run or what is missing, and they can ask you to continue.`);
       const refusal = this.recovery.stopped ? STOPPED : hiddenResult(command);
       if (refusal) throw new Error(refusal);
       const root = vscode.workspace.workspaceFolders?.[0];
