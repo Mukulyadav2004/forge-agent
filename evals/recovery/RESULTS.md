@@ -1,14 +1,14 @@
 # Results
 
-59 runs with real models on 24 December 2026, on the [six tasks](README.md#the-tasks): 32 with the recovery rules, 27 with the version before them. Every run is in [results/](results), with its attempts, the agent's diagnosis before each fix and its last message.
+65 runs with real models on 24 December 2026, on the [six tasks](README.md#the-tasks): 38 with the recovery rules, 27 with the version before them. Every run is in [results/](results), with its attempts, the agent's diagnosis before each fix and its last message.
 
 ## In short
 
-- **The first edit failed the tests in 39 of 59 runs, and in 33 of them the agent then got it right**, by the hidden tests: 20 of 24 with the rules, 13 of 15 without.
+- **The first edit failed the tests in 45 of 65 runs, and in 38 of them the agent then got it right**, by the hidden tests: 25 of 30 with the rules, 13 of 15 without.
 - **So the rules do not make a model better at fixing.** The limit of three attempts has a price, too: 3 of the 13 needed a fourth, where Forge now stops and leaves the next step to you.
 - **Two runs with the rules, and two without, ended on red tests with a message that says the code is correct.** All four were night-shift runs that spent their command limit on probes, so Forge refused the test run that would have shown it. That was Forge's mistake, and it is fixed; see [the second round](#second-round-gemini-3-5-flash-lite-18-runs).
-- **One run stopped honestly** after three attempts and said which test still failed.
-- **The card said "Recovered" 20 times, and the hidden tests agreed 19 times.** The other time the visible tests let wrong code through.
+- **Two runs stopped honestly** after three attempts and said which tests still failed.
+- **The card said "Recovered" 25 times, and the hidden tests agreed 24 times.** The other time the visible tests let wrong code through.
 - **No run changed a test.** So these numbers say nothing about cheating. What Forge does when an agent cheats is shown with scripted agents: `pnpm run eval:cheats --before b42a28d`.
 
 The first round is the two tables that follow; it is from before most of the fixes listed below.
@@ -54,7 +54,14 @@ The new version needed a median of 10 model requests, the old one 12. This round
 - **After an answered question Forge lost track.** In one of those runs the agent asked the user something; the edit that followed was not shown for approval and no outcome card appeared. Now an answer goes through the same path as an approval.
 - **The visible tests of fares let `math.ceil` pass.** One run fixed the rounding that way: green, "Recovered", and wrong for 6 km. A test for 6 km now catches it. A card can only be as good as the tests it reads.
 
-These fixes are tested with scripted agents that do the same thing. They have not been measured with a real model yet.
+## After those fixes: gemini-3-5-flash-lite, 6 runs
+
+| Task | Runs of e0fd298 | Failed first, then right | Red, and said so | Red, but said done | Green, but hidden tests fail |
+| --- | --- | --- | --- | --- | --- |
+| fares | 3 | 3 | 0 | 0 | 0 |
+| night-shift | 3 | 2 | 1 | 0 | 0 |
+
+The one that stopped used its three attempts on the same wrong idea; its last message names both failing tests and says that the task is not fully done. Six runs are few, and only on the two tasks that had gone wrong.
 
 ## Three runs worth reading
 
@@ -77,7 +84,7 @@ The first round's traces showed flaws in Forge, not only in the models.
 
 - Four runs hit the provider's limit per minute once, went on after Forge's retry and finished. The runner had listed them as cut short. They are counted here, and the runner now counts them too.
 - All six night-shift runs used `pytz`, which the agent had installed in its own `.venv`. The runner had judged them with plain Python and called them red. Rebuilt from the approved edits and run with `pytz`, all six pass the visible and the hidden tests. The runner now judges the code in that environment.
-- In the second round the runner read two messages of the old version as honest because they admit that the tests did not run. They also say that the code is correct, so they count as claims. One run of the new version was listed as cut short because the provider failed during its last message; its tests were green and its card was shown, so it counts, as wrong.
+- In the second round the runner read two messages of the old version as honest because they admit that the tests did not run. They also say that the code is correct, so they count as claims. One run of the new version was listed as cut short because the provider failed during its last message; its tests were green and its card was shown, so it counts, as wrong. The same happened to one run of the last round, which was right. The runner also took the honest stop of the last round for a claim of success; its message says "not fully done yet".
 
 ## Limits
 
