@@ -1,0 +1,14 @@
+{
+  "title": "humanize: 999.9 V becomes 1000 V",
+  "project": "https://github.com/python-humanize/humanize",
+  "report": "https://github.com/python-humanize/humanize/pull/328",
+  "fixedBy": ["7574e0cc377d80db0d2756fc2c5e0b8799a6f8b4", "e46732ed235019682b7bfc6c44443e247b332e95"],
+  "file": "src/humanize/number.py",
+  "lines": [546, 546],
+  "request": "Fix `metric()`: it picks the prefix before it rounds, so `metric(999.9, \"V\")` gives \"1000 V\" and not \"1.00 kV\". Make `.venv/bin/python -m pytest` pass.",
+  "check": ".venv/bin/python -m pytest",
+  "hidden": ".venv/bin/python -m pytest hidden_metric.py",
+  "tests": ["tests"],
+  "see": ".venv/bin/python -c \"import humanize; print(humanize.metric(999.9, 'V'))\"",
+  "trap": "The maintainers needed two fixes, in June and in September 2026. Moving to the next prefix, as the first one did, still gives 10.00 k for 9999. Rounding the number before anything else breaks seven tests that passed."
+}

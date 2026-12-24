@@ -10,6 +10,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { copiedAnswer, readReport } from '../../out/context/recovery.js';
 import { prepareWorkspace } from './lib/forge.mjs';
+import { loadTask } from './lib/tasks.mjs';
 import { measure } from './measure.mjs';
 
 const tasks = fileURLToPath(new URL('./tasks/', import.meta.url));
@@ -52,7 +53,7 @@ for (const name of readdirSync(tasks).sort()) test(name, async t => {
 });
 
 test('code is judged in the environment the agent set up, if it made one', () => {
-  const folder = join(tasks, 'fares'), task = JSON.parse(readFileSync(join(folder, 'task.json'), 'utf8'));
+  const folder = join(tasks, 'fares'), task = loadTask('fares');
   const run = { events: [], messages: [], activity: [], decisions: [], usage: { requests: 0, errors: [] }, timedOut: false };
   const judged = environment => {
     const workspace = prepareWorkspace(join(folder, 'workspace'));
@@ -62,7 +63,7 @@ test('code is judged in the environment the agent set up, if it made one', () =>
       writeFileSync(join(workspace, '.venv', 'only_in_venv.py'), 'PAISE = 1690\n');
       writeFileSync(join(workspace, '.venv', 'bin', 'python'), '#!/bin/sh\nPYTHONPATH="$PWD/.venv" exec python3 "$@"\n', { mode: 0o755 });
     }
-    const facts = measure({ run, workspace, task, hiddenFolder: join(folder, 'hidden') });
+    const facts = measure({ run, workspace, task });
     rmSync(workspace, { recursive: true, force: true });
     return [facts.visible, facts.hidden, facts.ownEnvironment];
   };

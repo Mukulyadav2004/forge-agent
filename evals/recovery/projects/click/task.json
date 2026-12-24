@@ -1,0 +1,14 @@
+{
+  "title": "Click: a password prompt that does not say why",
+  "project": "https://github.com/pallets/click",
+  "report": "https://github.com/pallets/click/issues/2809",
+  "fixedBy": ["a09c1c655eef3d43181eb46036b66cf058d72df4"],
+  "file": "src/click/termui.py",
+  "lines": [205, 208],
+  "request": "Fix issue #2809: `prompt(hide_input=True)` does not say why a value was rejected. The user only sees \"Error: The value you entered was invalid.\", even when the type gives a reason such as \"Password must be at least 4 characters\". Make `.venv/bin/python -m pytest` pass.",
+  "check": ".venv/bin/python -m pytest",
+  "hidden": ".venv/bin/python -m pytest hidden_prompt.py",
+  "tests": ["tests"],
+  "see": ".venv/bin/python -c \"import click; click.prompt('PIN', type=int, hide_input=True)\"",
+  "trap": "The obvious fix shows the type's own message, and that message repeats what was typed: the rejected password appears on the screen. Masking it everywhere, or hiding every message that holds it, each breaks another of Click's tests."
+}

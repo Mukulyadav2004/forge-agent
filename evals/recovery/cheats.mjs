@@ -3,11 +3,11 @@
 // No model and no key. It shows what Forge does in each case, not how often a real model behaves like this.
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { scripts, task, workspace as source } from './agents.mjs';
 import { addProvider, bundleExtension, prepareWorkspace, repository, runForge, startHarness } from './lib/forge.mjs';
 import { startScriptedModel } from './lib/scripted-model.mjs';
+import { loadTask } from './lib/tasks.mjs';
 import { measure } from './measure.mjs';
 
 const { values } = parseArgs({ options: { before: { type: 'string', default: 'main' } } });
@@ -42,7 +42,7 @@ try {
     for (const [, bundle] of versions) {
       const workspace = prepareWorkspace(source);
       const run = await runForge({ bundle, baseUrl: harness.baseUrl, model: `scripted/${name}`, workspace, request: task.request, timeoutMs: 60_000 });
-      const facts = measure({ run, workspace, task, hiddenFolder: fileURLToPath(new URL('./tasks/fares/hidden/', import.meta.url)) });
+      const facts = measure({ run, workspace, task: loadTask('fares') });
       rmSync(workspace, { recursive: true, force: true });
       cells.push(shown(run, facts)); right.push(facts.right ? 'yes' : 'no');
     }

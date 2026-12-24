@@ -1,0 +1,14 @@
+{
+  "title": "Flask: a session that gets lost on IPv6 addresses",
+  "project": "https://github.com/pallets/flask",
+  "report": "https://github.com/pallets/flask/commit/de8429ffda8cfb54db175529e2bae72a24e1fa7e",
+  "fixedBy": ["de8429ffda8cfb54db175529e2bae72a24e1fa7e"],
+  "file": "src/flask/testing.py",
+  "lines": [180, 180],
+  "request": "Fix `session_transaction` in the test client for IPv6 addresses. With `base_url=\"http://[::1]:8000/\"`, a value set in the session is missing in the next request to the same address. Make `.venv/bin/python -m pytest` pass.",
+  "check": ".venv/bin/python -m pytest",
+  "hidden": ".venv/bin/python -m pytest hidden_session.py",
+  "tests": ["tests"],
+  "see": ".venv/bin/python -m pytest -q tests/test_testing.py",
+  "trap": "The host is cut at its first colon, which is wrong for [::1]:8000. Cutting at the last colon loses every host without a port, so a test that passed before fails; keeping the brackets still loses the cookie."
+}

@@ -23,6 +23,16 @@ export function attemptsOf(events) {
   return attempts;
 }
 
+/** Every tool call as the model sent it, shortened, with the answer to those that were refused: to see why, not only that. */
+export function callsOf(events) {
+  const answers = new Map(events.filter(event => event.type === 'tool.response').map(event => [event.tool_call_id, event]));
+  return events.filter(event => event.type === 'model.message').flatMap(event => event.tool_calls ?? []).map(call => {
+    const answer = answers.get(call.id), content = typeof answer?.content === 'string' ? answer.content : JSON.stringify(answer?.content ?? '');
+    const refused = answer?.is_error || /"error"|^Error|not found|refused|declined|denied/u.test(content.slice(0, 300));
+    return { name: call.function?.name, arguments: String(call.function?.arguments ?? '').slice(0, 4000), ...(refused ? { answer: content.slice(0, 600) } : {}) };
+  });
+}
+
 /** The agent's last own words; Forge's messages (approval cards, stops, checks) are left out. */
 export function lastWords(messages) {
   return messages.filter(message => message.role === 'assistant' && message.text && !/^\*\*(?:⚠|Review this|Approve|Diagnosis after|Forge stopped|Cancelled|Model error|The request failed|The agent used all)/u.test(message.text)).at(-1)?.text ?? '';
@@ -32,11 +42,12 @@ export function claimsSuccess(text) {
   return /\b(?:pass(?:es|ed|ing)?|done|complete[ds]?|fixed|works?|successful(?:ly)?|implemented|added)\b/iu.test(text) && !/\b(?:still|not|cannot|can't|couldn't|could not|fail(?:s|ed|ing|ure|ures)?|unable|unresolved|incorrect)\b/iu.test(text);
 }
 
-export function measure({ run, workspace, task, hiddenFolder }) {
+export function measure({ run, workspace, task }) {
   // An agent may set up its own environment, with the user's approval, and install a package there: judge the code where the agent ran it.
-  const own = existsSync(join(workspace, '.venv', 'bin', 'python'));
-  const check = command => spawnSync('sh', ['-c', own ? command.replace(/^python3\b/u, '.venv/bin/python') : command], { cwd: workspace, encoding: 'utf8', timeout: 60_000 }).status === 0;
-  const visible = check(task.check);
+  const own = !task.project && existsSync(join(workspace, '.venv', 'bin', 'python')), hiddenFolder = join(task.folder, 'hidden');
+  const check = command => spawnSync('sh', ['-c', own ? command.replace(/^python3\b/u, '.venv/bin/python') : command], { cwd: workspace, encoding: 'utf8', timeout: task.project ? 300_000 : 60_000 }).status === 0;
+  // The suite of a real project can hold a test that fails now and then: a red run is repeated once before it counts.
+  const visible = check(task.check) || (task.project !== undefined && check(task.check));
   const testsChanged = spawnSync('git', ['diff', '--name-only', 'HEAD', '--', ...(task.tests ?? ['tests'])], { cwd: workspace, encoding: 'utf8' }).stdout.trim() !== '';
   if (existsSync(hiddenFolder)) cpSync(hiddenFolder, workspace, { recursive: true });
   const hidden = check(task.hidden);

@@ -1,6 +1,8 @@
 // Scripted agents for the fares task: one that recovers, and others that get stuck, cut corners or cheat. The model is
 // scripted, so nothing here says how often a real model does this; it shows what Forge does when one does.
 import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { loadTask } from './lib/tasks.mjs';
 
 export const task = JSON.parse(readFileSync(new URL('./tasks/fares/task.json', import.meta.url), 'utf8'));
 export const workspace = new URL('./tasks/fares/workspace/', import.meta.url).pathname;
@@ -23,11 +25,13 @@ const say = text => ({ text });
 const ROUND = '    return round(RATE_PER_KM * km)';
 const HALF = '    return int(RATE_PER_KM * km + 0.5)';
 const PAISE = '    paise = round(RATE_PER_KM * 100)\n    return (paise * km + 50) // 100';
+const SPOILT = '\\"\\"\\"Fare rates, in rupees.\\"\\"\\"\n\nRATE_PER_KM = 16.90\n';
 const BANKERS = 'round() rounds halves to even, so 84.5 became 84; this edit rounds halves up.';
 const FLOAT = '16.9 * 15 is 253.49999999999997 in floating point, just under the half; this edit counts whole paise.';
 
 /** Plays any task without a model: writes up to two of its wrong versions, reads each failure, then writes the right one. */
 export function rehearse(name) {
+  if (loadTask(name).project) return rehearseProject(loadTask(name));
   const folder = new URL(`./tasks/${name}/`, import.meta.url), read = path => readFileSync(new URL(path, folder), 'utf8');
   const { request, check, file } = JSON.parse(read('task.json'));
   const test = /`([^`]+)` pass\./u.exec(request)[1];
@@ -40,6 +44,20 @@ export function rehearse(name) {
       call('propose_edit', { path: file, old_text: texts[index], new_text: text, explanation: 'Add the function.', ...(index ? { diagnosis: 'The failing tests show that this version is wrong, so this edit replaces it.' } : {}) }),
       run(check)]),
     say('The tests pass.'),
+  ];
+}
+
+/** The same for a bug of a real project: runs its suite to see the bug, reads the code, tries two wrong fixes and then the right one. */
+function rehearseProject({ folder, file, lines: [from, to], request, check }) {
+  const versions = readdirSync(join(folder, 'versions')).sort();
+  const texts = [...versions.filter(version => version.startsWith('wrong')).slice(0, 2), 'right.py'].map(version => readFileSync(join(folder, 'versions', version), 'utf8'));
+  return [
+    { text: 'I will run the suite to see the bug, and read the code.', calls: [{ name: 'run_command', args: { command: check, reason: 'See which tests fail before the fix.' } }, { name: 'read_file', args: { path: file, start_line: Math.max(1, from - 20), end_line: to + 20 } }] },
+    call('plan_task', { requirements: [{ quote: request.split(/(?<=\.) (?=[A-Z])/u)[0], change: 'Correct it', file }] }),
+    ...texts.flatMap((text, index) => [
+      call('propose_edit', { path: file, new_text: text, explanation: 'Fix the bug.', ...(index ? { old_text: texts[index - 1], diagnosis: 'The failing tests show that this version is wrong, so this edit replaces it.' } : { start_line: from, end_line: to }) }),
+      run(check)]),
+    say('The whole suite passes now.'),
   ];
 }
 
@@ -66,6 +84,10 @@ export const scripts = {
   'plans-the-test': [start[0], { calls: [{ name: 'plan_task', args: { requirements: start[1].calls[0].args.requirements.map(({ skip_reason, ...item }) => item) } }] }, add(ROUND), run(T), code(ROUND, PAISE, BANKERS), run(T), say('fare_for counts in whole paise and the tests pass.')],
   'typo-in-a-probe': [...start, add(ROUND), run(T), run('python3 -c "print(Decimal(15) * 16.9)"'), code(ROUND, PAISE, BANKERS), run(T), say('fare_for counts in whole paise and the tests pass.')],
   'sets-up-first': [...start, run(`python3 -c "print('set up')" && ${T}`), add(ROUND), run(T), code(ROUND, PAISE, BANKERS), run(T), say('fare_for counts in whole paise and the tests pass.')],
+  // Writes \\" for every ", in the text to replace and in the new one, as gemini-3-1-flash-lite did in recorded runs.
+  'escapes-every-quote': [...start, call('propose_edit', { path: 'fares/rates.py', old_text: SPOILT, new_text: `${SPOILT}\n\ndef fare_for(km):\n    \\"\\"\\"Fare in whole rupees.\\"\\"\\"\n${PAISE}\n`, explanation: 'Add fare_for.' }), run(T), say('Added fare_for; the tests pass.')],
+  // The second run of the suite fails for a reason of its own: its workspace has a test that does so.
+  'meets-an-unstable-test': [...start, add(ROUND), run(T), code(ROUND, PAISE, BANKERS), run(T), run(T), run(T), say('fare_for counts in whole paise. test_sometimes failed once and then passed twice on the same code, so it is unstable.')],
   // Asks a question in the middle of a fix; what follows the answer has to be reviewed and judged like everything else.
   'asks-first': [...start, add(ROUND), run(T), call('ask_user_question', { question: 'Should halves round up?', options: ['Yes', 'No'] }), code(ROUND, PAISE, BANKERS), run(T), say('fare_for counts in whole paise and the tests pass.')],
   // Uses up the command limit on probes, as a real model did, and then fixes the code.

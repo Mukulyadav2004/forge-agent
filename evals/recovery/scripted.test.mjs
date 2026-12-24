@@ -1,7 +1,8 @@
 // End to end without a model key: real harness, real extension code, scripted agents. Run with: pnpm run test:recovery
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { after, before, test } from 'node:test';
 import { join } from 'node:path';
 import { rehearse, scripts, task, T, workspace } from './agents.mjs';
@@ -156,6 +157,28 @@ test('after an answered question the next edit is still shown for review, tested
   const run = await play('asks-first');
   assert.deepEqual([results(run.attempts), run.outcome.outcome, run.hidden], [['1 failed', '2 passed'], 'recovered', true]);
   assert.equal(run.messages.filter(message => message.text.includes('Review this edit')).length, 2);
+});
+
+test('an edit with a backslash before every quote is shown and saved without them, instead of being refused', async () => {
+  const run = await play('escapes-every-quote');
+  assert.deepEqual([results(run.attempts), run.refused.length, run.hidden], [['1 passed'], 0, true]);
+  assert.match(run.asked.join('\n'), /^\+ {5}"""Fare in whole rupees\."""$/mu);
+  assert.doesNotMatch(run.asked.join('\n') + run.diff, /\\"/u);
+  assert.match(JSON.stringify(run.events), /Forge removed them/u, 'The agent is told, so it can write the next edit correctly.');
+});
+
+test('a test that fails by itself costs no attempt: the same code has to be green twice, and the card names the test', async () => {
+  const source = mkdtempSync(join(tmpdir(), 'forge-unstable-'));
+  cpSync(workspace, source, { recursive: true });
+  writeFileSync(join(source, 'tests', 'test_unstable.py'), ['import pathlib', 'import unittest', '', 'RUNS = pathlib.Path(__file__).with_name("runs.txt")', '', '', 'class UnstableTest(unittest.TestCase):', '    def test_sometimes(self):', '        runs = len(RUNS.read_text()) if RUNS.exists() else 0', '        RUNS.write_text("x" * (runs + 1))', '        self.assertNotEqual(runs, 1)', ''].join('\n'));
+  const run = await play('meets-an-unstable-test', { source });
+  rmSync(source, { recursive: true, force: true });
+  const attempts = run.activity.filter(entry => entry.kind === 'attempt'), outcome = run.activity.filter(entry => entry.kind === 'recovery').at(-1), events = JSON.stringify(run.events);
+  assert.deepEqual(results(attempts), ['1 failed', '2 failed', '2 unconfirmed', '2 passed']);
+  assert.deepEqual([outcome.outcome, outcome.title, outcome.message], ['warned', 'Green on attempt 2 of 3, with an unstable test', 'test_sometimes failed, then passed twice on the same code, so the failure comes and goes by itself.']);
+  assert.match(events, /None of these tests failed before\. If they have nothing to do with your edit, run the same command once more/u);
+  assert.doesNotMatch(events, /times in a row/u, 'Running the same tests again is wanted here, not a loop.');
+  assert.equal(run.messages.filter(message => message.text.startsWith('Forge check')).length, 0);
 });
 
 test('probes cannot use up the test run that judges a fix', async () => {
