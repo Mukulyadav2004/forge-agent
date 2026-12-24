@@ -150,7 +150,12 @@ export function missHint(source: string, oldText: string, newText: string): stri
   const last = matched[matched.length - 1];
   if (from === undefined || last === undefined) return undefined;
   const to = Math.min(last + 1, from + HINT_LINES);
-  return ['The closest lines in the file:', ...lines.slice(from, to).map((line, index) => `${from + index + 1}: ${line.length > HINT_LINE_LENGTH ? `${line.slice(0, HINT_LINE_LENGTH)}…` : line}`)].join('\n');
+  // A long passage is seldom copied word for word. When its first and last lines are found where they should be, the line numbers say the same.
+  const ends = search.flatMap((line, offset) => distinct(key(line)) ? [{ value: key(line), at: start + offset }] : []);
+  const nearest = (item: { value: string; at: number } | undefined) => item && positions.get(item.value)?.reduce((best, index) => Math.abs(index - item.at) < Math.abs(best - item.at) ? index : best);
+  const top = nearest(ends[0]), bottom = nearest(ends[ends.length - 1]);
+  const range = search.length > 3 && top !== undefined && bottom !== undefined && top < bottom ? [`Your old_text begins like line ${top + 1} and ends like line ${bottom + 1}. To replace them, send start_line ${top + 1} and end_line ${bottom + 1} instead of old_text.`] : [];
+  return [...range, 'The closest lines in the file:', ...lines.slice(from, to).map((line, index) => `${from + index + 1}: ${line.length > HINT_LINE_LENGTH ? `${line.slice(0, HINT_LINE_LENGTH)}…` : line}`)].join('\n');
 }
 
 /**

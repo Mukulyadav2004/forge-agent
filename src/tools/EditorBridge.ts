@@ -16,6 +16,7 @@ import { loadWorkspaceInstructions } from '../context/environment';
 import type { EditService } from '../edits/EditService';
 import { MAX_EDIT_CHARACTERS, replaceMatched } from '../edits/EditService';
 import { savedExcerpt } from '../edits/lineChanges';
+import { QUOTING_NOTE, repairQuoting } from '../edits/quoting';
 import { describeProblems, newProblems } from '../edits/diagnostics';
 import { checkPlanCoverage, checklistLine, failureSignature, greenAsked, GUARD_LIMITS, itemStatus, placeholderLine, PLAN_LIMITS, progressReport, RunGuard, unresolvedFailures, waitsForGreen } from '../context/plan';
 import type { PlanItem } from '../context/plan';
@@ -446,9 +447,11 @@ export class EditorBridge implements vscode.Disposable {
     return `File: ${path} (${label}), lines ${start}-${last}, base_revision ${revision}.${more}\n${output.join('\n')}`;
   }
   /** Checks and stages one propose_edit call; nothing is written. Used by the tool and when an edit waits for approval. */
-  private async stageProposal(input: ProposeInput): Promise<{ id: string; combined: boolean; replaced: string[]; detail: string; ignored: string[]; warning?: string; brief?: string }> {
+  private async stageProposal(sent: ProposeInput): Promise<{ id: string; combined: boolean; replaced: string[]; detail: string; ignored: string[]; input: ProposeInput; repaired: boolean; warning?: string; brief?: string }> {
+    await this.assertFile(sent.path);
+    const repair = repairQuoting({ path: sent.path, source: (await this.options.files.open(sent.path)).getText(), newText: sent.new_text, ...(sent.old_text !== undefined ? { oldText: sent.old_text } : {}) });
+    const input: ProposeInput = repair ? { ...sent, new_text: repair.newText, ...(repair.oldText !== undefined ? { old_text: repair.oldText } : {}) } : sent;
     const { path, base_revision, new_text, explanation, old_text, start_line, end_line, insert_line } = input;
-    await this.assertFile(path);
     if (this.editScope !== undefined && normalize(path).replace(/^\.\//u, '') !== this.editScope) throw new Error(`This request is limited to ${this.editScope}, the file the user selected. Do not stage changes to other files; mention any other change you think is needed in your reply instead.`);
     if (old_text === undefined && start_line === undefined && end_line === undefined && insert_line === undefined) {
       // Replacing a whole file the agent has not fully read silently drops the parts it never saw.
@@ -480,7 +483,7 @@ export class EditorBridge implements vscode.Disposable {
     const { id, combined, replaced } = await this.options.edits.stageEdit({ path, revision, text: new_text, explanation, range, oldText: old_text, insertLine: old_text === undefined ? insert_line : undefined });
     if (input.diagnosis && this.recovery.needsDiagnosis) this.recovery.explain(input.diagnosis.trim());
     const detail = old_text !== undefined ? 'replace matched text' : range ? `lines ${range.startLine}–${range.endLine}` : insert_line !== undefined ? `insert at line ${insert_line}` : 'whole file';
-    return { id, combined, replaced, detail, ignored, ...(warning ? { warning } : {}), ...(found.brief ? { brief: found.brief } : {}) };
+    return { id, combined, replaced, detail, ignored, input, repaired: repair !== undefined, ...(warning ? { warning } : {}), ...(found.brief ? { brief: found.brief } : {}) };
   }
   /**
    * Code the request did not ask to touch: refuse an edit that deletes definitions which existed when the request
@@ -497,7 +500,7 @@ export class EditorBridge implements vscode.Disposable {
     return found.inside.length ? `This edit removes ${found.inside.slice(0, 5).map(item => `${item.lines} line(s) inside ${item.name}`).join(', ')}, which the request does not mention. Check that this is intended.` : undefined;
   }
   /** Edits staged while TrueForge waits for the user's approval, by call; and the results the following tool calls return. */
-  private readonly awaitingReview = new Map<string, { path: string; warning?: string; brief?: string }>();
+  private readonly awaitingReview = new Map<string, { path: string; repaired: boolean; warning?: string; brief?: string }>();
   private readonly reviewed = new Map<string, { message: string; saved: number; rejected: number; revision?: string; error?: string; problems?: number }>();
   /** How long a save waits for VS Code to re-check the file; a language server usually answers within a second. */
   private static readonly DIAGNOSTICS_WAIT_MS = 2500;
@@ -506,26 +509,26 @@ export class EditorBridge implements vscode.Disposable {
    * user reviews it hunk by hunk before deciding. Edit Selection keeps the staged review ('stage'); a call that cannot
    * be staged is returned with its error ('invalid') so the agent can correct it without asking the user.
    */
-  async prepareEdit(name: 'propose_edit' | 'write_file', argumentsJson: string): Promise<{ status: 'review'; warning?: string; failedAttempt?: number } | { status: 'stage' } | { status: 'invalid'; message: string; byRule: boolean }> {
+  async prepareEdit(name: 'propose_edit' | 'write_file', argumentsJson: string): Promise<{ status: 'review'; shown: string; warning?: string; failedAttempt?: number } | { status: 'stage' } | { status: 'invalid'; message: string; byRule: boolean }> {
     if (this.editScope !== undefined) return { status: 'stage' };
     let parsed: unknown;
     try { parsed = JSON.parse(argumentsJson); } catch { return { status: 'invalid', byRule: false, message: `The ${name} arguments could not be read. Send the call again with valid arguments.` }; }
     try {
-      let key: string, path: string, explanation: string, detail: string, id: string, warning: string | undefined, brief: string | undefined;
+      let key: string, path: string, explanation: string, detail: string, id: string, shown: unknown, repaired: boolean, warning: string | undefined, brief: string | undefined;
       if (name === 'write_file') {
         const input = WriteInputSchema.parse(parsed);
-        ({ id, warning, brief } = await this.stageWrite(input));
+        ({ id, input: shown, repaired, warning, brief } = await this.stageWrite(input));
         [key, path, explanation, detail] = [writeKey(input), input.path, input.explanation, 'new file'];
       } else {
         const input = ProposeInputSchema.parse(parsed);
         const staged = await this.stageProposal(input);
-        [key, path, explanation, detail, id, warning, brief] = [editKey(input), input.path, input.explanation, staged.detail, staged.id, staged.warning, staged.brief];
+        [key, path, explanation, detail, id, shown, repaired, warning, brief] = [editKey(input), input.path, input.explanation, staged.detail, staged.id, staged.input, staged.repaired, staged.warning, staged.brief];
       }
-      this.awaitingReview.set(key, { path, ...(warning ? { warning } : {}), ...(brief ? { brief } : {}) });
+      this.awaitingReview.set(key, { path, repaired, ...(warning ? { warning } : {}), ...(brief ? { brief } : {}) });
       this.activityEvents.fire({ kind: 'propose', path, detail: `${detail} · waiting for your review`, reason: explanation.slice(0, 300) });
       await this.options.edits.preview(id).catch(() => undefined);
       const failedAttempt = this.recovery.failing ? this.recovery.failures : 0;
-      return { status: 'review', ...(warning ? { warning } : {}), ...(failedAttempt ? { failedAttempt } : {}) };
+      return { status: 'review', shown: JSON.stringify(shown), ...(warning ? { warning } : {}), ...(failedAttempt ? { failedAttempt } : {}) };
     } catch (error) {
       const message = error instanceof z.ZodError ? `The ${name} arguments are invalid: ${error.issues.map(issue => issue.message.startsWith(String(issue.path[0] ?? '')) ? issue.message : `${issue.path.join('.')} ${issue.message}`).join('; ')}` : error instanceof Error ? error.message : 'The edit could not be prepared.';
       this.activityEvents.fire({ kind: 'refused', tool: name, message });
@@ -533,14 +536,16 @@ export class EditorBridge implements vscode.Disposable {
     }
   }
   /** Checks and stages one new file; nothing is written. */
-  private async stageWrite(input: WriteInput): Promise<{ id: string; warning?: string; brief?: string }> {
+  private async stageWrite(sent: WriteInput): Promise<{ id: string; input: WriteInput; repaired: boolean; warning?: string; brief?: string }> {
+    const repair = repairQuoting({ path: sent.path, source: '', newText: sent.content });
+    const input = repair ? { ...sent, content: repair.newText } : sent;
     if (this.editScope !== undefined) throw new Error(`This request is limited to ${this.editScope}, the file the user selected. Do not create files; mention any other change you think is needed in your reply instead.`);
     const placeholder = placeholderLine(input.content, '');
     if (placeholder) throw new Error(`Line ${placeholder.line} of content stands in for code that was left out: "${placeholder.text}". Write the complete file.`);
     const found = this.fixRules({ path: input.path, before: '', after: input.content, ...(input.diagnosis ? { diagnosis: input.diagnosis } : {}) });
     const { id } = await this.options.edits.stageCreate({ path: input.path, text: input.content, explanation: input.explanation });
     if (input.diagnosis && this.recovery.needsDiagnosis) this.recovery.explain(input.diagnosis.trim());
-    return { id, ...(found.warning ? { warning: found.warning } : {}), ...(found.brief ? { brief: found.brief } : {}) };
+    return { id, input, repaired: repair !== undefined, ...(found.warning ? { warning: found.warning } : {}), ...(found.brief ? { brief: found.brief } : {}) };
   }
   /**
    * Save-on-approve, step 2: Approve saves every hunk the user did not reject (guarded apply, undoable); Deny rejects them.
@@ -575,7 +580,7 @@ export class EditorBridge implements vscode.Disposable {
     await rechecked;
     const afterSave = new Map<string, { revision?: string; excerpt: string; firstLine?: number; problems: Problem[]; text?: string }>();
     let shown: { path: string; line: number } | undefined;
-    for (const [key, { path, warning, brief }] of waiting) {
+    for (const [key, { path, repaired, warning, brief }] of waiting) {
       if (this.reviewed.has(key)) continue;
       const hunks = latest(path)?.hunks ?? [];
       const saved = hunks.filter(hunk => hunk.status === 'applied').length;
@@ -598,7 +603,7 @@ export class EditorBridge implements vscode.Disposable {
         rejected.length ? `The user rejected the hunk(s) at original line(s) ${rejected.map(hunk => hunk.oldStart).join(', ')}; they were not saved. Do not propose them again unless the user asks.` : '',
         state.revision ? `Use base_revision ${state.revision} for further edits to ${path}.` : '',
       ].filter(Boolean).join(' ') + (saved && state.excerpt ? `\nSaved lines of ${path}, numbered as the file is now:\n${state.excerpt}` : '')
-        + (state.problems.length ? `\n${describeProblems(path, state.problems)}` : '') + (saved && warning ? `\n${warning}` : '');
+        + (state.problems.length ? `\n${describeProblems(path, state.problems)}` : '') + (saved && repaired ? `\n${QUOTING_NOTE}` : '') + (saved && warning ? `\n${warning}` : '');
       if (saved) {
         const clean = path.replace(/^\.\//u, '');
         this.changedPaths.add(clean);

@@ -84,7 +84,7 @@ export class AgentViewProvider implements vscode.WebviewViewProvider, vscode.Dis
       resolveMentions: (text: string) => Promise<string>;
       projectOverview: () => Promise<string>;
       projectInstructions: () => Promise<string>;
-      prepareEdit: (name: 'propose_edit' | 'write_file', argumentsJson: string) => Promise<{ status: 'review'; warning?: string; failedAttempt?: number } | { status: 'stage' } | { status: 'invalid'; message: string; byRule: boolean }>;
+      prepareEdit: (name: 'propose_edit' | 'write_file', argumentsJson: string) => Promise<{ status: 'review'; /** The arguments as staged. */ shown: string; warning?: string; failedAttempt?: number } | { status: 'stage' } | { status: 'invalid'; message: string; byRule: boolean }>;
       settleEdits: (allow: boolean) => Promise<void>;
       /** Starts a fresh context budget for a new user request; `scope` limits staged edits to one file (Edit Selection). */
       beginRequest: (scope?: string, requestText?: string) => void;
@@ -483,7 +483,7 @@ ${selectedText}`;
       else {
         this.presetDecisions.set(item.toolCallId, null);
         // A warning (code outside the request, a changed test, a copied answer) comes first, so the reviewer reads it before the diff.
-        chat.messages.push({ id: randomUUID(), role: 'assistant', text: `${prepared.warning ? `**⚠ ${prepared.warning}**\n\n` : ''}${describeApproval(call, { saveOnApprove: true, ...(prepared.failedAttempt ? { failedAttempt: prepared.failedAttempt } : {}) })}` });
+        chat.messages.push({ id: randomUUID(), role: 'assistant', text: `${prepared.warning ? `**⚠ ${prepared.warning}**\n\n` : ''}${describeApproval({ ...call, arguments: prepared.shown }, { saveOnApprove: true, ...(prepared.failedAttempt ? { failedAttempt: prepared.failedAttempt } : {}) })}` });
       }
     }
     if (chat.approvals.length && chat.approvals.every(item => this.presetDecisions.get(item.toolCallId))) this.queueDecision(chat, true);
