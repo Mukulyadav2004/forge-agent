@@ -77,6 +77,11 @@ export function table(rows) {
 export function byTask(rows) {
   return lines(['Task', 'Forge', ...COLUMNS], different(rows.map(row => row.task)).flatMap(task => different(rows.map(row => row.version)).map(version => [task, version, ...counts(rows.filter(row => row.task === task && row.version === version))])));
 }
+/** On which attempt the runs that failed first came right: what does the limit of three cost? */
+export function needed(rows) {
+  const right = rows.filter(row => !row.interrupted && row.right && !row.firstTry), numbers = different(right.map(row => row.attempts)).sort((a, b) => a - b);
+  return lines(['Failed first, then right', ...numbers.map(number => `on attempt ${number}`)], different(rows.map(row => row.version)).map(version => [version, ...numbers.map(number => right.filter(row => row.version === version && row.attempts === number).length)]));
+}
 /** Can the outcome card be believed? Compares it with the hidden tests, which Forge never sees. */
 export function trust(rows) {
   const claimed = rows.filter(row => !row.interrupted && row.outcome === 'recovered');

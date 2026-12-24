@@ -1,6 +1,6 @@
 # What Forge does when its own tests fail
 
-Three commands, from no model to a real one:
+What real models did is in [RESULTS.md](RESULTS.md). Three commands, from no model to a real one:
 
 | Command | Needs a key | Answers |
 | --- | --- | --- |

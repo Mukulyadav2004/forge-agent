@@ -55,7 +55,7 @@ while (messages.length && !timedOut) {
     } else quiet = state && !state.busy ? quiet + 1 : 0;
   }
 }
-const git = args => spawnSync('git', args, { cwd: options.workspace, encoding: 'utf8' }).stdout;
+const git = args => spawnSync('git', args, { cwd: options.workspace, encoding: 'utf8', maxBuffer: 50_000_000 }).stdout;
 git(['add', '--intent-to-add', '.']);
 writeFileSync(options.result, JSON.stringify({
   seconds: Math.round((Date.now() - started) / 100) / 10, timedOut, decisions, questions, statuses,

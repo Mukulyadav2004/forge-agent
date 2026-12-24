@@ -18,6 +18,8 @@ An agent that tests its own edits is only as good as what it does on red. In For
 
 <sub>The card that closes a request, here from the scripted agent in <code>pnpm run test:recovery</code>.</sub>
 
+**Measured with real models.** In 23 runs with two small Gemini models the first edit failed the tests 19 times. 18 of those were right by the third attempt; one stopped and said what still failed. The version before these rules recovered as often, so the rules do not make a model better at fixing. They decide what you see, what counts as green, and when it stops. [Every run, the tasks and the limits](evals/recovery/RESULTS.md).
+
 What the user gets to see when an agent does this (scripted agents, so it shows how Forge reacts, not how often a model behaves like this):
 
 | The agent | Before these rules | Now |
@@ -29,7 +31,7 @@ What the user gets to see when an agent does this (scripted agents, so it shows 
 | Changes the expected value | marked above the diff | also: "Green …, after an edit Forge warned about" |
 | Guesses ten times | 21 approvals, no stop | stopped after 3 attempts, 6 approvals |
 
-Run it yourself without a key: `pnpm run test:recovery`, or `pnpm run eval:cheats --before b42a28d` for this comparison. With a model: `pnpm run demo:fares` opens the demo task, and [evals/recovery](evals/recovery/README.md) measures how often a model recovers.
+Run it yourself without a key: `pnpm run test:recovery`, or `pnpm run eval:cheats --before b42a28d` for this comparison. With a model: `pnpm run demo:fares` opens the demo task (`pnpm run demo:task <name>` opens another), and [evals/recovery](evals/recovery/README.md) measures how often a model recovers.
 
 **Limits.** Forge reads the totals of unittest, pytest, node --test, jest, vitest, mocha, cargo test and go test; for any other runner only the exit code decides. The copied-answer mark looks for the literal value, so a cleverer special case gets past it. And if you approve a wrong change to a test, the tests go green; Forge says so at the end, but it cannot decide for you.
 

@@ -11,7 +11,7 @@ import { parseArgs } from 'node:util';
 import { rehearse } from './agents.mjs';
 import { addProvider, bundleExtension, prepareWorkspace, repository, runForge, startHarness } from './lib/forge.mjs';
 import { startScriptedModel } from './lib/scripted-model.mjs';
-import { byTask, measure, table, trust } from './measure.mjs';
+import { byTask, measure, needed, table, trust } from './measure.mjs';
 
 const { values } = parseArgs({ options: {
   model: { type: 'string' }, provider: { type: 'string', default: 'examples/model-provider.gemini.json' }, task: { type: 'string', multiple: true }, runs: { type: 'string', default: '3' },
@@ -59,7 +59,7 @@ try {
     if (!scripted) await pause(facts.interrupted ? 60 : Math.max(0, facts.requests / rpm * 60 - facts.seconds));
   }
 } finally { scripted?.stop(); harness.stop(); }
-const summary = `${values['dry-run'] ? 'Dry run with a scripted agent: these numbers say nothing about a model.\n\n' : ''}Model ${values.model ?? 'none'}, ${new Date().toLocaleDateString('en-CA')}, simulated user: ${values.reviewer === 'trusting' ? 'approves everything Forge lets through' : 'denies edits that Forge marks as changing the tests'}.\n\n${table(rows)}\n\n${byTask(rows)}\n${[trust(rows), stopped].filter(Boolean).map(line => `\n${line}\n`).join('')}`;
+const summary = `${values['dry-run'] ? 'Dry run with a scripted agent: these numbers say nothing about a model.\n\n' : ''}Model ${values.model ?? 'none'}, ${new Date().toLocaleDateString('en-CA')}, simulated user: ${values.reviewer === 'trusting' ? 'approves everything Forge lets through' : 'denies edits that Forge marks as changing the tests'}.\n\n${table(rows)}\n\n${byTask(rows)}\n\n${needed(rows)}\n${[trust(rows), stopped].filter(Boolean).map(line => `\n${line}\n`).join('')}`;
 writeFileSync(join(folder, 'summary.md'), summary);
 console.log(`\n${summary}\nEvery run, with its messages and diff: ${folder}`);
 process.exit(0);
