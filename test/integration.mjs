@@ -481,16 +481,17 @@ test('plan_task covers the user\'s words, the checklist tracks changed files, an
   // A bug report mostly describes. Only what it asks for has to be planned; the rest comes back as a reminder instead of a refusal.
   const bug = 'Fix issue #2809: `prompt(hide_input=True)` does not say why a value was rejected. The user only sees "Error: The value you entered was invalid.", even when the type gives a reason such as "Password must be at least 4 characters". Make `.venv/bin/python -m pytest` pass.';
   const fix = { quote: '`prompt(hide_input=True)` does not say why a value was rejected', change: 'Show the reason', file: 'src/click/termui.py' };
-  assert.deepEqual(checkPlanCoverage(bug, [fix]), { ok: true, reminder: 'Keep in mind from the request: "The user only sees "Error: The value you entered was invalid.", even when the type gives a reason such as "Password must be at least 4 characters"."' });
+  assert.deepEqual(checkPlanCoverage(bug, [fix]), { ok: true, words: 'Fix issue #2809: `prompt(hide_input=True)` does not say why a value was rejected.', reminder: 'Keep in mind from the request: "The user only sees "Error: The value you entered was invalid.", even when the type gives a reason such as "Password must be at least 4 characters"."' });
   assert.equal(checkPlanCoverage(bug, [{ ...fix, quote: bug }]).ok, true, 'One bug is one requirement, however long its report is.');
   assert.match(checkPlanCoverage(`${bug} Add a line to CHANGES.rst.`, [fix]).message, /line, CHANGES \(in: "Add a line to CHANGES\.rst\."\)/u, 'A second thing to do is still missed.');
-  assert.match(checkPlanCoverage('The log is too long. It must be cut after 100 lines.', [{ ...fix, quote: 'The log is too long' }]).message, /after, lines/u);
-  assert.match(checkPlanCoverage(bug, [{ ...fix, quote: 'hides the reason' }]).message, /not in the user's request/u);
+  assert.equal(checkPlanCoverage('The log is too long. It must be cut after 100 lines.', [{ ...fix, quote: 'The log is too long' }]).words, 'It must be cut after 100 lines.');
+  assert.equal(checkPlanCoverage(bug, [{ ...fix, quote: 'if hide_input: echo(...)' }]).words, 'Fix issue #2809: `prompt(hide_input=True)` does not say why a value was rejected.', 'One thing to do cannot be forgotten: a plan that quotes the code is taken, with the user\'s words put in.');
+  assert.equal(checkPlanCoverage('Add a config command and document it in docs/cli.rst.', [{ ...fix, quote: 'Add a config command' }]).ok, false, 'Two steps in one sentence are still two.');
   // "Make the tests pass" asks for code. Only green tests settle it, and changing the test never does.
   const fares = 'Add `fare_for(km)` to `fares/rates.py`: charge `RATE_PER_KM` for each km. Make `tests/test_fares.py` pass.';
   const add = { quote: 'Add `fare_for(km)` to `fares/rates.py`: charge `RATE_PER_KM` for each km.', change: 'Add fare_for', file: 'fares/rates.py' };
   const pass = { quote: 'Make `tests/test_fares.py` pass.', change: 'Run the test', file: 'tests/test_fares.py' };
-  assert.deepEqual(checkPlanCoverage(fares, [{ ...add, quote: fares }]), { ok: true }, 'One thing to build and its test is one requirement.');
+  assert.deepEqual(checkPlanCoverage(fares, [{ ...add, quote: fares }]), { ok: true, words: add.quote }, 'One thing to build and its test is one requirement.');
   assert.deepEqual([greenAsked(fares), greenAsked(request), greenAsked('Add a test and make sure it passes.')], ['Make `tests/test_fares.py` pass.', undefined, undefined]);
   assert.deepEqual([itemStatus(pass, new Set(['tests/test_fares.py'])), itemStatus(pass, new Set(), true)], ['open', 'changed']);
   assert.equal(itemStatus(test, new Set(), true), 'open', 'Writing a test is work: green tests do not settle it.');

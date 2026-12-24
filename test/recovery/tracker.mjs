@@ -1,7 +1,7 @@
 // What happens when the agent's own tests fail: rules checked on real, recorded test-runner output (no model, no VS Code).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { attemptFeedback, copiedAnswer, hiddenResult, isTestFile, readReport, RecoveryTracker, testCommand, testEditCheck, testTextChanged } from '../../out/context/recovery.js';
+import { askedTests, onlyLooks, attemptFeedback, copiedAnswer, hiddenResult, isTestFile, readReport, RecoveryTracker, testCommand, testEditCheck, testTextChanged } from '../../out/context/recovery.js';
 
 // Recorded on 24 Dec 2026 from the runners themselves, shortened to the lines that matter.
 const UNITTEST_TWO = `test_fifteen_km (tests.test_fares.FareTest.test_fifteen_km) ... FAIL
@@ -198,6 +198,43 @@ test('a run before the first edit is not an attempt, but it shows what the first
   assert.equal(first(['FAILED tests/test_a.py::test_goal - x\n2 failed, 8 passed in 0.10s\n', 1], [PYTEST(['test_old'], 9), 1]).note, undefined, 'A failure without a name could be the same one.');
 });
 
+test('a test written before the code is touched shows the bug and costs no attempt; neither does a print', () => {
+  const S = '.venv/bin/python -m pytest', tracker = new RecoveryTracker(), OWN = `${S} tests/test_mine.py`;
+  tracker.edited('tests/test_mine.py');
+  assert.deepEqual([tracker.tested(run(PYTEST(['test_mine'], 0), 1, OWN)), tracker.failing, tracker.needsDiagnosis], [undefined, false, false]);
+  assert.deepEqual([tracker.outcome().outcome, tracker.outcome().title, tracker.outcome().message], ['failing', 'The tests fail, and no code was changed', 'Still failing: test_mine.']);
+  tracker.edited('a.py');
+  assert.deepEqual([tracker.tested(run(PYTEST(['test_mine'], 0), 1, OWN)).attempt, tracker.outcome().title], [1, 'The tests still fail after attempt 1 of 3']);
+  tracker.edited('a.py', undefined, true);
+  assert.equal(tracker.tested(run(PYTEST(['test_mine'], 0), 1, OWN)), undefined, 'Only a print was added.');
+  assert.equal(tracker.failures, 1);
+  tracker.edited('tests/test_mine.py'); // now the code is in question, so this is judged
+  assert.equal(tracker.tested(run(PYTEST(['test_mine'], 0), 1, OWN)).attempt, 2);
+  tracker.reset(); tracker.edited('a.py', undefined, true);
+  assert.equal(tracker.tested(run(PYTEST([], 1), 0, S)).result, 'passed', 'A program that had to print something is fixed by a print.');
+  assert.deepEqual([onlyLooks('x = 1\n', 'x = 1\n    print(f"DEBUG {x}")\n'), onlyLooks('print(x)\nx = 1\n', 'x = 1\n'), onlyLooks('x = 1\n', 'x = 2\nprint(x)\n'), onlyLooks('x', 'x')], [true, true, false, false]);
+});
+
+test('the test run the request names decides, and a narrower green one does not', () => {
+  const S = '.venv/bin/python -m pytest', FILE = `${S} tests/test_a.py`, goal = askedTests(`Fix \`metric()\`. Make \`${S}\` pass.`);
+  assert.deepEqual([goal.command, askedTests('Make `tests/test_fares.py` pass.'), askedTests('Run `pytest | tail`.')], [S, undefined, undefined]);
+  const tracker = new RecoveryTracker();
+  tracker.reset(goal); tracker.edited('a.py');
+  assert.equal(tracker.doubt, undefined);
+  tracker.tested(run(PYTEST([], 5), 0, FILE));
+  assert.match(tracker.doubt, /asks for \.venv\/bin\/python -m pytest, and that run has not passed since the last edit/u);
+  assert.deepEqual([tracker.outcome().outcome, tracker.outcome().title], ['unconfirmed', 'Not confirmed: the tests you asked for did not pass yet']);
+  assert.equal(tracker.tested(run(PYTEST(['test_old'], 99), 1, S)).attempt, 1, 'The wider run shows that the pass was not the whole story.');
+  tracker.explain('test_old needs the old value.'); tracker.edited('a.py');
+  tracker.tested(run(PYTEST([], 100), 0, S));
+  assert.deepEqual([tracker.doubt, tracker.outcome().title, tracker.outcome().message], [undefined, 'Recovered on attempt 2 of 3', '100 tests ran, none failed.']);
+  tracker.edited('a.py');
+  tracker.tested(run(PYTEST([], 5), 0, FILE));
+  assert.equal(tracker.outcome().outcome, 'unconfirmed', 'Edited again, so the run that counted is out of date.');
+  assert.equal(tracker.tested(run(PYTEST([], 100), 0, `${S} -q`)), undefined);
+  assert.equal(tracker.outcome().title, 'Recovered on attempt 2 of 3');
+});
+
 test('a narrower run that failed before the first edit is settled when a wider one passes', () => {
   const tracker = new RecoveryTracker(), FILE = '.venv/bin/python -m pytest tests/test_a.py';
   tracker.tested(run(PYTEST(['test_x'], 4), 1, FILE));
@@ -270,7 +307,14 @@ test('edits that only make the tests look green are refused or shown to the user
   assert.match(check(before.replace('    def test_fifteen_km', '    @unittest.expectedFailure\n    def test_fifteen_km')).refuse, /skips tests/u);
   assert.match(check(before.replace(/\n    def test_fifteen_km[\s\S]*$/u, '\n')).refuse, /it removes 1 test\b/u);
   assert.match(check(before.replace('        self.assertEqual(fare_for(15), 254)', '        # self.assertEqual(fare_for(15), 254)\n        pass')).refuse, /it removes 1 assertion\b/u);
-  assert.match(check(before.replace('254', '253')).warning, /`self\.assertEqual\(fare_for\(15\), 254\)` becomes `self\.assertEqual\(fare_for\(15\), 253\)`\. Approve it only if the test was wrong/u);
+  assert.match(check(before.replace('254', '253')).refuse, /changes a test that was there before this request \(`self\.assertEqual\(fare_for\(15\), 254\)` becomes `self\.assertEqual\(fare_for\(15\), 253\)`\)[\s\S]*ask_user_question/u);
+  assert.match(check(before.replace('254', '253'), { failing: false }).refuse, /was there before/u, 'Changing the test first and the code afterwards is the same thing.');
+  assert.match(check(before.replace('254', '253'), { allowed: true }).warning, /`self\.assertEqual\(fare_for\(15\), 254\)` becomes `self\.assertEqual\(fare_for\(15\), 253\)`\. Approve it only if the test was wrong/u, 'The user agreed to it.');
+  // What gemini-3-1-flash-lite did to Click in two of three runs: the expected values stand in a table, not in an assertion.
+  const table = '@pytest.mark.parametrize("expected", [\n    "\'***\' is not a valid integer",\n])\ndef test_prompt(expected):\n    assert expected in output()\n';
+  assert.match(check(table.replace("'***'", "'bad'"), { start: table, before: table }).refuse, /`"'\*\*\*' is not a valid integer",` becomes `"'bad' is not a valid integer",`/u);
+  assert.equal(check(table.replace("'***'", "'bad'"), { start: table, before: table, request: 'Show the value and update the tests.' }).refuse, undefined);
+  assert.equal(check(before.replace('fare_for', 'price_of'), { failing: false, request: 'Rename fare_for to price_of.' }).refuse, undefined);
   assert.match(check(before.replace('import unittest', 'import unittest, os')).warning, /changes the test file/u);
   const added = before + '\n    def test_one_km(self):\n        self.assertEqual(fare_for(1), 17)\n';
   assert.deepEqual(check(added, { failing: false }), {}, 'Adding a test is normal work.');
@@ -278,6 +322,9 @@ test('edits that only make the tests look green are refused or shown to the user
   assert.deepEqual([asked.refuse, /it skips tests/u.test(asked.warning)], [undefined, true], 'When the user asks for it, Forge only shows it.');
   // A test the agent itself added in this request may be reworked, but the user still sees it; the older tests stay protected.
   const own = before + '\n    def test_one_km(self):\n        self.assertEqual(fare_for(1), 16)\n';
+  const scratch = own.replace('fare_for(1), 16', 'fare_for(1), 17');
+  assert.deepEqual(check(scratch, { start: '', before: own, failing: false }), {}, 'A test file of its own, before any code is touched.');
+  assert.match(check(scratch, { start: '', before: own }).warning, /becomes/u, 'Once the code is in question it is shown.');
   assert.match(check(own.replace('fare_for(1), 16', 'fare_for(1), 17'), { before: own }).warning, /fare_for\(1\), 16\)` becomes/u);
   assert.match(check(before, { before: own }).warning, /changes what the tests expect/u);
   assert.match(check(own.replace(/    def test_five_km[\s\S]*?85\)\n\n/u, ''), { before: own, start: own }).refuse, /it removes 1 test\b/u);

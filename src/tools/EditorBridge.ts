@@ -20,7 +20,7 @@ import { QUOTING_NOTE, repairQuoting } from '../edits/quoting';
 import { describeProblems, newProblems } from '../edits/diagnostics';
 import { checkPlanCoverage, checklistLine, failureSignature, greenAsked, GUARD_LIMITS, itemStatus, placeholderLine, PLAN_LIMITS, progressReport, RunGuard, unresolvedFailures, waitsForGreen } from '../context/plan';
 import type { PlanItem } from '../context/plan';
-import { ATTEMPT_LIMIT, attemptFeedback, copiedAnswer, DIAGNOSIS_CHARACTERS, hiddenResult, isTestFile, isTestSetup, isTestSource, RecoveryTracker, RuleRefusal, STOPPED, testCommand, testEditCheck, testTextChanged } from '../context/recovery';
+import { askedTests, ATTEMPT_LIMIT, attemptFeedback, copiedAnswer, DIAGNOSIS_CHARACTERS, hiddenResult, isTestFile, isTestSetup, isTestSource, onlyLooks, RecoveryTracker, RuleRefusal, STOPPED, testCommand, testEditCheck, testTextChanged } from '../context/recovery';
 import type { Problem } from '../edits/diagnostics';
 import type { WorkspaceFiles } from '../workspace/WorkspaceFiles';
 import type { ToolLog, ToolName } from '../observability/events';
@@ -50,14 +50,14 @@ function errorsOf(uri: vscode.Uri | undefined): Problem[] {
 // Shown up to 400 characters; a longer one is cut, not refused, because the edit itself is fine.
 const DIAGNOSIS = z.string().max(4000).optional().describe('Required for the first edit after a failed test run: one sentence on what the failure showed and what this edit changes. The user reads it above the diff. Leave it out otherwise.');
 /** propose_edit arguments; the approval card and the later tool call carry the same ones. */
-const PROPOSE_SHAPE = { path: z.string(), base_revision: z.string().optional().describe('Optional. From read_file or a saved result; if given, the file must not have changed since. Line numbers must refer to lines you have read since the file last changed, whether or not you pass it.'), new_text: z.string({ error: 'new_text is required: the text that replaces the located lines. To delete them, pass an empty string.' }).max(MAX_EDIT_CHARACTERS), explanation: z.string().max(2000), old_text: z.string().min(1).max(MAX_EDIT_CHARACTERS).optional().describe('Exact current text to replace; must appear once. When given, it alone locates the change.'), start_line: z.number().int().min(1).optional().describe('First line to replace; requires end_line.'), end_line: z.number().int().min(1).optional().describe('Last line to replace (inclusive); requires start_line.'), insert_line: z.number().int().min(1).optional().describe('Insert new_text before this line instead of replacing lines.'), diagnosis: DIAGNOSIS };
+const PROPOSE_SHAPE = { path: z.string(), base_revision: z.string().optional().describe('Optional. From read_file or a saved result; if given, the file must not have changed since. Line numbers must refer to lines you have read since the file last changed, whether or not you pass it.'), new_text: z.string({ error: 'new_text is required: the text that replaces the located lines. To delete them, pass an empty string.' }).max(MAX_EDIT_CHARACTERS), explanation: z.string().max(20000).describe('One short sentence for the user.'), old_text: z.string().min(1).max(MAX_EDIT_CHARACTERS).optional().describe('Exact current text to replace; must appear once. When given, it alone locates the change.'), start_line: z.number().int().min(1).optional().describe('First line to replace; requires end_line.'), end_line: z.number().int().min(1).optional().describe('Last line to replace (inclusive); requires start_line.'), insert_line: z.number().int().min(1).optional().describe('Insert new_text before this line instead of replacing lines.'), diagnosis: DIAGNOSIS };
 const ProposeInputSchema = z.object(PROPOSE_SHAPE);
 type ProposeInput = z.infer<typeof ProposeInputSchema>;
 /** write_file arguments: a new file and its whole content. */
 const WRITE_SHAPE = {
   path: z.string().describe('Workspace-relative path of the new file; folders are created as needed. It must not exist yet.'),
   content: z.string().max(MAX_EDIT_CHARACTERS).describe('The complete text of the new file.'),
-  explanation: z.string().max(2000).describe('One short sentence telling the user why this file is needed.'),
+  explanation: z.string().max(20000).describe('One short sentence telling the user why this file is needed.'),
   diagnosis: DIAGNOSIS,
 };
 const WriteInputSchema = z.object(WRITE_SHAPE);
@@ -131,7 +131,7 @@ export class EditorBridge implements vscode.Disposable {
     this.budgetUsed = 0; this.editScope = scope; this.commandsRun = 0; this.awaitingReview.clear(); this.reviewed.clear(); this.options.edits.beginRequest();
     this.requestText = requestText; this.plan = undefined; this.changedPaths.clear(); this.guard.reset(); this.refusals.clear(); this.lastCommand = undefined;
     this.textAtStart.clear(); this.textSaved.clear(); this.problemsAtStart.clear(); this.commandResults.clear(); this.seenPaths.clear();
-    this.recovery.reset(); this.testTexts = undefined; this.reportedTests.clear(); this.shownOutcome = ''; this.refusedReplies = 0; this.refusedNow = false;
+    this.recovery.reset(askedTests(requestText)); this.testChangesAllowed = false; this.testTexts = undefined; this.reportedTests.clear(); this.shownOutcome = ''; this.refusedReplies = 0; this.refusedNow = false;
     this.activityEvents.fire({ kind: 'request', limit: CONTEXT_BUDGET });
   }
   /**
@@ -160,6 +160,7 @@ export class EditorBridge implements vscode.Disposable {
       if (now !== undefined && same(now, saved)) continue;
       if (now === undefined ? start === '' : same(now, start)) {
         this.textSaved.delete(path); this.changedPaths.delete(path);
+        if (now === undefined && isTestFile(path)) continue; // its own scratch test, cleaned up
         notes.push(`${path} is back to how it was before this request${now === undefined ? ' (the file is gone)' : ''}: your saved changes to it are gone. Make them again with propose_edit${now === undefined ? ' or write_file' : ''} after reading the file.`);
         this.activityEvents.fire({ kind: 'propose', path, detail: 'reverted by a command · your saved changes are gone', reason: `Changed by: ${command.slice(0, 200)}` });
       } else {
@@ -180,6 +181,11 @@ export class EditorBridge implements vscode.Disposable {
   private readonly guard = new RunGuard();
   /** Attempts to fix failing tests in this request, and what counts as fixed (see recovery.ts). */
   private readonly recovery = new RecoveryTracker();
+  /** The user answered a question about a test with a go-ahead, so existing tests may change in this request. */
+  private testChangesAllowed = false;
+  answered(question: string, choice: string): void {
+    if (/\btests?\b|\bexpect/iu.test(question) && !/^(?:no\b|don't|do not|keep|leave|(?:fix|change) the code|the tests? (?:is|are) (?:right|correct))/iu.test(choice.trim())) this.testChangesAllowed = true;
+  }
   /** No more edits or commands in this request: the last allowed attempt failed. */
   get recoveryStopped(): boolean { return this.recovery.stopped; }
   /** Why the last green test run does not count, while that is open. */
@@ -232,7 +238,10 @@ export class EditorBridge implements vscode.Disposable {
   private async changedTests(command: string): Promise<string[]> {
     const changed: string[] = [];
     for (const [path, text] of this.testTexts ?? []) {
-      if (!testTextChanged(path, text, await this.readDisk(path))) continue;
+      const now = await this.readDisk(path);
+      if (!testTextChanged(path, text, now)) continue;
+      // The agent may clean up a test it wrote itself in this request.
+      if (now === undefined && this.textAtStart.get(path) === '') { this.testTexts?.delete(path); continue; }
       changed.push(path);
       if (this.reportedTests.has(path)) continue;
       this.reportedTests.add(path);
@@ -250,12 +259,12 @@ export class EditorBridge implements vscode.Disposable {
     const { failing } = this.recovery;
     let found: { warning?: string; brief?: string } = {};
     if (isTestFile(path) && !isDocumentPath(path)) {
-      const checked = testEditCheck({ path, start: this.textAtStart.get(path) ?? options.before, before: options.before, after: options.after, request: this.requestText, failing });
+      const checked = testEditCheck({ path, start: this.textAtStart.get(path) ?? options.before, before: options.before, after: options.after, request: this.requestText, failing, allowed: this.testChangesAllowed });
       if (checked.refuse) { this.activityEvents.fire({ kind: 'integrity', action: 'blocked', path, message: `The agent's edit was refused, because ${checked.reason}: the tests could pass without the code being right.` }); throw new RuleRefusal(checked.refuse); }
       found = checked;
     } else if (failing && isTestSetup(path)) found = { brief: `${path}, which decides how the tests run, was changed`, warning: `This edit changes ${path}, which decides how the tests run, while the tests are failing. Check that it does not hide a failure.` };
     else if (failing) found = copiedAnswer({ path, before: options.before, after: options.after, values: this.recovery.values, request: this.requestText }) ?? {};
-    if (this.recovery.needsDiagnosis && (options.diagnosis?.trim().length ?? 0) < DIAGNOSIS_CHARACTERS) throw new RuleRefusal('The tests failed after your last edit, so this edit needs a diagnosis: one sentence on what the failure showed and what this edit changes. Send the same call again with the diagnosis argument.');
+    if (this.recovery.needsDiagnosis && !onlyLooks(options.before, options.after) && (options.diagnosis?.trim().length ?? 0) < DIAGNOSIS_CHARACTERS) throw new RuleRefusal('The tests failed after your last edit, so this edit needs a diagnosis: one sentence on what the failure showed and what this edit changes. Send the same call again with the diagnosis argument.');
     if (found.warning) this.activityEvents.fire({ kind: 'integrity', action: 'flagged', path, message: found.warning });
     return found;
   }
@@ -479,9 +488,9 @@ export class EditorBridge implements vscode.Disposable {
     const outside = this.untouchedCodeCheck(path, current.file.text, input);
     const after = this.editScope === undefined ? previewEdit(current.file.text, input) : undefined;
     const found = after === undefined ? {} : this.fixRules({ path, before: current.file.text, after, ...(input.diagnosis ? { diagnosis: input.diagnosis } : {}) });
-    const warning = found.warning ?? outside;
-    const { id, combined, replaced } = await this.options.edits.stageEdit({ path, revision, text: new_text, explanation, range, oldText: old_text, insertLine: old_text === undefined ? insert_line : undefined });
-    if (input.diagnosis && this.recovery.needsDiagnosis) this.recovery.explain(input.diagnosis.trim());
+    const warning = found.warning ?? outside, look = after !== undefined && onlyLooks(current.file.text, after);
+    const { id, combined, replaced } = await this.options.edits.stageEdit({ path, revision, text: new_text, explanation: explanation.slice(0, 2000), range, oldText: old_text, insertLine: old_text === undefined ? insert_line : undefined });
+    if (input.diagnosis && this.recovery.needsDiagnosis && !look) this.recovery.explain(input.diagnosis.trim());
     const detail = old_text !== undefined ? 'replace matched text' : range ? `lines ${range.startLine}–${range.endLine}` : insert_line !== undefined ? `insert at line ${insert_line}` : 'whole file';
     return { id, combined, replaced, detail, ignored, input, repaired: repair !== undefined, ...(warning ? { warning } : {}), ...(found.brief ? { brief: found.brief } : {}) };
   }
@@ -543,7 +552,7 @@ export class EditorBridge implements vscode.Disposable {
     const placeholder = placeholderLine(input.content, '');
     if (placeholder) throw new Error(`Line ${placeholder.line} of content stands in for code that was left out: "${placeholder.text}". Write the complete file.`);
     const found = this.fixRules({ path: input.path, before: '', after: input.content, ...(input.diagnosis ? { diagnosis: input.diagnosis } : {}) });
-    const { id } = await this.options.edits.stageCreate({ path: input.path, text: input.content, explanation: input.explanation });
+    const { id } = await this.options.edits.stageCreate({ path: input.path, text: input.content, explanation: input.explanation.slice(0, 2000) });
     if (input.diagnosis && this.recovery.needsDiagnosis) this.recovery.explain(input.diagnosis.trim());
     return { id, input, repaired: repair !== undefined, ...(found.warning ? { warning: found.warning } : {}), ...(found.brief ? { brief: found.brief } : {}) };
   }
@@ -612,7 +621,7 @@ export class EditorBridge implements vscode.Disposable {
         // The user approved this text, so for a test file it is now the version a command must not change.
         const onDisk = isTestSource(clean) ? await this.readDisk(clean) : undefined;
         if (onDisk !== undefined) { this.testTexts?.set(clean, onDisk); this.reportedTests.delete(clean); }
-        this.recovery.edited(clean, brief);
+        this.recovery.edited(clean, brief, !brief && state.text !== undefined && onlyLooks(textBefore.get(path) ?? '', state.text));
         // Tests that passed before this save did not run the saved code.
         if (this.lastCommand?.exitCode === 0) this.lastCommand.savedAfter = clean;
       }
@@ -867,7 +876,7 @@ export class EditorBridge implements vscode.Disposable {
       }
       const coverage = checkPlanCoverage(this.requestText, requirements);
       if (!coverage.ok) throw new Error(coverage.message);
-      const items = requirements.map(item => ({ ...item, file: item.file.trim().replace(/\\/gu, '/').replace(/^\.\//u, '') }));
+      const items = requirements.map(item => ({ ...item, quote: coverage.words && !this.requestText.includes(item.quote) ? coverage.words : item.quote, file: item.file.trim().replace(/\\/gu, '/').replace(/^\.\//u, '') }));
       // A plan comes from evidence: each existing file it names must have been read, found by a search or mentioned in this
       // request (a file to create is fine), and each sibling must exist. Otherwise it is a guess, and is sent back.
       const unseen: string[] = [];

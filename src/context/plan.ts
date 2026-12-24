@@ -13,6 +13,14 @@ const STOPWORDS = new Set(['that', 'this', 'with', 'from', 'into', 'must', 'shou
   'then', 'than', 'each', 'when', 'will', 'your', 'what', 'where', 'there', 'these', 'those', 'make', 'sure', 'please', 'other', 'like', 'some',
   'only', 'very', 'such', 'more', 'most', 'just', 'does', 'been', 'being', 'were', 'they', 'well', 'onto', 'over', 'under', 'about', 'issue']);
 
+const reminderOf = (parts: string[]) => `Keep in mind from the request: ${parts.map(part => `"${oneLine(part).slice(0, 300)}"`).join(' ')}`;
+/** Splits "Add X, cover it with a test and document it" into its steps. */
+const steps = (clause: string) => clause.replace(/`[^`]*`|"[^"]*"/gu, '…').split(/,\s*|\s+(?:and|then)\s+/u).filter(part => IMPERATIVE.test(part.trim()) || /\b(?:tests?|document(?:ed|ation)?|docs?|changelog)\b/iu.test(part));
+/** The sentence that asks, when the request asks for one change only (passing tests aside). */
+function onlyTask(request: string): string | undefined {
+  const asking = clauses(request).filter(part => !asksForGreen(part) && asksFor(part));
+  return asking.length === 1 && steps(asking[0] ?? '').length <= 1 ? asking[0] : undefined;
+}
 /** The user's words as shown back in a message: line breaks in the request become spaces, so a quote copied from it matches. */
 const oneLine = (text: string) => text.replace(/\s+/gu, ' ').trim();
 const normalize = (text: string) => text.toLowerCase().replace(/[“”"'`]/gu, '').replace(/\s+/gu, ' ').trim();
@@ -43,9 +51,16 @@ const wordKey = (text: string) => ` ${(normalize(text).match(/[\p{L}\p{N}_]+/gu)
  * named as words, with the sentence they are in, so the model can add a requirement for that part. Sentences that only
  * describe (most of a bug report) or that ask for passing tests need no requirement; the first kind comes back as a reminder.
  */
-export function checkPlanCoverage(request: string, items: PlanItem[]): { ok: true; reminder?: string } | { ok: false; message: string } {
+export function checkPlanCoverage(request: string, items: PlanItem[]): { ok: true; reminder?: string; /** The user's words, when only one thing is asked and the plan quoted something else. */ words?: string } | { ok: false; message: string } {
   const text = normalize(request);
   if (!text) return { ok: true };
+  // One thing to do cannot be forgotten, so its wording is not worth a refusal.
+  const only = onlyTask(request);
+  if (only) {
+    const named = new Set(items.flatMap(item => words(item.quote)));
+    const rest = clauses(request).filter(part => part !== only && !asksForGreen(part) && words(part).some(word => !named.has(word)));
+    return { ok: true, words: only, ...(rest.length ? { reminder: reminderOf(rest) } : {}) };
+  }
   const requestKey = wordKey(request);
   for (const [index, item] of items.entries()) {
     const quote = normalize(item.quote);
@@ -59,7 +74,7 @@ export function checkPlanCoverage(request: string, items: PlanItem[]): { ok: tru
   const open = clauses(request).filter(part => !asksForGreen(part) && words(part).some(word => !covered.has(word)));
   const described = open.filter(part => !asksFor(part));
   const missing = new Set(open.filter(asksFor).flatMap(words).filter(word => !covered.has(word)));
-  if (!missing.size) return { ok: true, ...(described.length ? { reminder: `Keep in mind from the request: ${described.map(part => `"${oneLine(part).slice(0, 300)}"`).join(' ')}` } : {}) };
+  if (!missing.size) return { ok: true, ...(described.length ? { reminder: reminderOf(described) } : {}) };
   const parts = open.filter(asksFor).flatMap(part => {
     const named = [...new Set((oneLine(part).match(/[\p{L}\p{N}_-]{4,}/gu) ?? []).filter(word => missing.has(word.toLowerCase())))];
     return named.length ? [`${named.join(', ')} (in: "${oneLine(part).slice(0, 200)}")`] : [];

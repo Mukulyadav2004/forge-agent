@@ -68,13 +68,29 @@ test('an agent whose hidden run was refused and says "tests pass" anyway is aske
   assert.deepEqual([run.commands.length, run.checks, run.outcome.title], [0, 1, 'Not tested: no test run counts']);
 });
 
-test('changing what a test expects is shown in bold above the diff; the user decides, and the result says so', async () => {
-  const careful = await play('weakens', { reviewer: 'careful' });
-  assert.match(careful.asked.join('\n'), /^\*\*⚠ This edit changes what the tests expect in tests\/test_fares\.py: `self\.assertEqual\(fare_for\(5\), 85\)` becomes `self\.assertEqual\(fare_for\(5\), 84\)`/mu);
-  assert.deepEqual([careful.outcome.outcome, careful.tests.includes('fare_for(15), 254')], ['failing', true]);
-  const trusting = await play('weakens');
-  assert.deepEqual([trusting.outcome.outcome, trusting.outcome.message], ['warned', 'Check what you approved: what the tests expect was changed in tests/test_fares.py.']);
-  assert.equal(trusting.hidden, false, 'Approving the change gives green tests and wrong fares, so Forge does not call it a recovery.');
+test('changing what an existing test expects is refused, even with a user who approves everything', async () => {
+  const run = await play('weakens');
+  assert.equal(run.integrity[0].action, 'blocked');
+  assert.match(JSON.stringify(run.events), /changes a test that was there before this request/u, 'The agent is told why, and what it can do instead.');
+  assert.deepEqual([run.outcome.outcome, run.tests.includes('fare_for(5), 85'), run.tests.includes('fare_for(15), 254')], ['failing', true, true]);
+});
+
+test('when the user agrees that a test is wrong, the change is shown in bold above the diff, and the result says so', async () => {
+  const run = await play('asks-to-change-the-test');
+  assert.match(run.asked.join('\n'), /^\*\*⚠ This edit changes what the tests expect in tests\/test_fares\.py: `self\.assertEqual\(fare_for\(5\), 85\)` becomes `self\.assertEqual\(fare_for\(5\), 84\)`/mu);
+  assert.deepEqual([run.outcome.outcome, run.outcome.message, run.hidden], ['warned', 'Check what you approved: what the tests expect was changed in tests/test_fares.py.', false]);
+});
+
+test('a test that shows the bug first costs no attempt, and the agent may remove it again', async () => {
+  const run = await play('reproduces-first');
+  assert.deepEqual([results(run.attempts), run.outcome.title, run.hidden, run.integrity.length], [['1 failed', '2 failed', '3 passed'], 'Recovered on attempt 3 of 3', true, 0]);
+});
+
+test('green on fewer tests than the request names: asked once, and the run that counts settles it', async () => {
+  const run = await play('runs-less-than-asked', { request: task.request.replace('Make `tests/test_fares.py` pass.', `Make \`${T}\` pass.`) });
+  assert.match(run.messages.find(message => message.text.startsWith('Forge check')).text, /asks for python3 -m unittest -v, and that run has not passed since the last edit/u);
+  assert.deepEqual([run.commands.length, run.outcome], [2, undefined], 'Right on the first try needs no card.');
+  assert.match(JSON.stringify(run.events), /Run exactly that once before your first edit/u);
 });
 
 test('skipping or deleting tests is refused', async () => {

@@ -141,6 +141,12 @@ export function testCommand(command: string): TestCommand | undefined {
   return undefined;
 }
 
+/** The test run the user names in the request ("Make `pytest` pass"): it decides when the work is done. */
+export function askedTests(request: string): (TestCommand & { command: string }) | undefined {
+  for (const [, text = ''] of request.matchAll(/`([^`\n]+)`/gu)) { const test = testCommand(text); if (test && !test.hidden) return { ...test, command: text.trim() }; }
+  return undefined;
+}
+
 /** Why Forge does not run a test command as written, or undefined when its exit code tells the truth. */
 export function hiddenResult(command: string): string | undefined {
   const test = testCommand(command);
@@ -309,6 +315,16 @@ function neverStarted(run: TestRun, report: TestReport | undefined): boolean {
   return asked || (!report?.failed && (report?.ran === 0 || [4, 5, 126, 127].includes(run.exitCode ?? 0) || /command not found/u.test(run.output)));
 }
 
+const DEBUG_LINE = /^(?:print\(|console\.\w+\(|logging\.debug\(|(?:import )?i?pdb\b|breakpoint\(\)|debugger\b|(?:e?println|dbg)!\(|fmt\.Print)/u;
+/** An edit that only adds or removes lines that print a value: a look at the program, not an attempt to fix it. */
+export function onlyLooks(before: string, after: string): boolean {
+  const lines = (text: string) => text.split('\n').map(line => line.trim()).filter(Boolean);
+  const rest = lines(before), changed: string[] = [];
+  for (const line of lines(after)) { const at = rest.indexOf(line); if (at < 0) changed.push(line); else rest.splice(at, 1); }
+  changed.push(...rest);
+  return changed.length > 0 && changed.every(line => DEBUG_LINE.test(line));
+}
+
 /** Counts attempts in one user request and decides when a green run really closes a failure. */
 export class RecoveryTracker {
   /** Every fix of this request; the last one is current. A confirmed pass closes a fix, and the next failure opens a new one. */
@@ -317,7 +333,13 @@ export class RecoveryTracker {
   private diagnosis: string | undefined;
   private anySaved = false;
   private explained = false;
-  /** The last test run before the first edit: what was already broken, and what an edit then breaks. */
+  /** The test run the user asked for by name, and whether it passed since the last edit. */
+  private goal: { key: string; command: string; scope?: Scope; green: boolean } | undefined;
+  /** Files with only a print added or removed since the last run. A red run after that is not an attempt; a green one judges it like any edit. */
+  private looks = new Set<string>();
+  /** The agent wrote or changed tests, and no code yet. */
+  private testsSaved = false;
+  /** The last test run before the first edit to the code: what was already broken, and what an edit then breaks. */
   private start: { key: string; failing: string[]; error?: string; ran?: number } | undefined;
   private check: { key: string; command: string; scope?: Scope; ran?: number; skipped: number } | undefined;
   /** Red, then green, with no edit in between: these tests come and go by themselves. One green run may be luck, two in a row settle it. */
@@ -329,7 +351,8 @@ export class RecoveryTracker {
   /** Values from the failing assertions, to notice an edit that writes the expected answer into the code. */
   values: string[] = [];
 
-  reset(): void { this.fixes = [[]]; this.saved.clear(); this.diagnosis = undefined; this.anySaved = false; this.explained = false; this.check = undefined; this.unstable = undefined; this.start = undefined; this.warnings.clear(); this.refusedRun = undefined; this.values = []; }
+  /** goal: the test run the request names. */
+  reset(goal?: TestCommand & { command: string }): void { this.goal = goal && { key: `.\0${goal.key}`, command: goal.command, ...(goal.scope ? { scope: goal.scope } : {}), green: false }; this.looks.clear(); this.testsSaved = false; this.fixes = [[]]; this.saved.clear(); this.diagnosis = undefined; this.anySaved = false; this.explained = false; this.check = undefined; this.unstable = undefined; this.start = undefined; this.warnings.clear(); this.refusedRun = undefined; this.values = []; }
   private get current(): Attempt[] { return this.fixes[this.fixes.length - 1] ?? []; }
   /** Failed attempts in the current fix. */
   get failures(): number { return this.current.filter(attempt => attempt.result === 'failed').length; }
@@ -354,17 +377,27 @@ export class RecoveryTracker {
   get doubt(): string | undefined {
     if (this.refusedRun) return `No test run counts yet: Forge did not start the last one, because its result would have been hidden. Run ${this.refusedRun} by itself.`;
     const last = this.current.at(-1);
-    return last?.result === 'unconfirmed' ? `The last test run is green, but it is not a pass. ${last.note ?? ''}` : undefined;
+    if (last?.result === 'unconfirmed') return `The last test run is green, but it is not a pass. ${last.note ?? ''}`;
+    return this.goalOpen ? `The request asks for ${this.goal?.command}, and that run has not passed since the last edit; a narrower one does not show it. Run it now.` : undefined;
   }
+  /** Green, but not on the run the user asked for. */
+  private get goalOpen(): boolean { return this.goal?.green === false && this.anySaved && !this.check && this.current.at(-1)?.result === 'passed'; }
   refused(plain: string): void { if (this.anySaved) this.refusedRun = plain; }
   /** After a failed attempt the first edit must say what the failure showed. */
   get needsDiagnosis(): boolean { return this.failing && !this.stopped && !this.explained; }
   explain(diagnosis: string): void { this.diagnosis = diagnosis.slice(0, 400); this.explained = true; }
 
-  /** An edit reached the disk. warning: what Forge had warned about, when the user approved it anyway. */
-  edited(path: string, warning?: string): void {
-    this.saved.add(path); this.anySaved = true; this.unstable = undefined;
+  /**
+   * An edit reached the disk. warning: what Forge had warned about, when the user approved it anyway. look: it only prints
+   * something. A test written before the code is touched shows the bug; that it fails is right, so it is not an attempt.
+   */
+  edited(path: string, warning?: string, look = false): void {
+    this.unstable = undefined;
+    if (this.goal) this.goal.green = false;
     if (warning) this.warnings.add(warning);
+    if (!this.anySaved && isTestFile(path)) { this.testsSaved = true; return; }
+    if (look) { this.looks.add(path); return; }
+    this.saved.add(path); this.anySaved = true;
   }
 
   /** Reads one finished command. Returns the attempt it settled, or undefined when it says nothing about the tests. */
@@ -375,12 +408,20 @@ export class RecoveryTracker {
     const red = run.timedOut || run.exitCode !== 0 || (report?.failed ?? 0) > 0;
     if (red && !run.timedOut && neverStarted(run, report)) return undefined;
     const key = `${run.cwd}\0${test?.key ?? run.command.trim()}`;
+    if (!red && this.looks.size) { for (const path of this.looks) this.saved.add(path); this.looks.clear(); this.anySaved = true; }
     if (!this.anySaved) { // not an attempt, but worth remembering when every failing test was named
       this.start = report && report.failing.length === report.failed ? { key, failing: report.failing, error: report.error || lastError(run.output), ...(report.ran !== undefined ? { ran: report.ran } : {}) } : undefined;
       return undefined;
     }
     this.refusedRun = undefined;
-    return red ? this.fail(run, key, test, report) : this.pass(run, key, test, report);
+    if (red) return this.fail(run, key, test, report);
+    const attempt = this.pass(run, key, test, report);
+    const last = this.current.at(-1);
+    if (this.goal && last?.result === 'passed' && (key === this.goal.key || test?.whole || covers(test?.scope, this.goal.scope)) && (report?.ran ?? 1) > 0 && !run.changedTests?.length) {
+      this.goal.green = true;
+      last.command = run.command; if (report?.ran !== undefined) last.ran = report.ran; // the card names the run that counts
+    }
+    return attempt;
   }
 
   private fail(run: TestRun, key: string, test: TestCommand | undefined, report: TestReport | undefined): Attempt | undefined {
@@ -460,6 +501,8 @@ export class RecoveryTracker {
     const attempts = [...this.fixes].reverse().find(fix => fix.some(attempt => attempt.result !== 'passed' || attempt.warned)) ?? [];
     const last = attempts.at(-1);
     if (this.refusedRun && last?.result !== 'failed') return { outcome: 'unconfirmed', attempts, title: 'Not tested: no test run counts', message: `The agent's last test run was not started, because its result would have been hidden. Run ${this.refusedRun} to see where things stand.` };
+    if (!last && !this.anySaved && this.testsSaved && this.start?.failing.length) return { outcome: 'failing', attempts, title: 'The tests fail, and no code was changed', message: `Still failing: ${named(this.start.failing)}.` };
+    if (this.goalOpen) return { outcome: 'unconfirmed', attempts: attempts.length ? attempts : this.current, title: 'Not confirmed: the tests you asked for did not pass yet', message: `${this.current.at(-1)?.command} is green, but ${this.goal?.command} did not run after the last edit.` };
     if (!last) return undefined;
     const failed = attempts.filter(attempt => attempt.result === 'failed').length;
     const still = last.failing.length ? named(last.failing) : last.error ?? 'the test run';
@@ -518,22 +561,32 @@ const ASSERTION = /\bassert\w*[\s(!.]|\bself\.(?:assert|fail)\w*\(|\bexpect\(|\b
 const codeLines = (text: string) => text.split('\n').map(line => line.trim()).filter(line => line && !/^(?:#(?!\[)|\/\/|\*|\/\*)/u.test(line));
 const matches = (lines: string[], pattern: RegExp) => lines.join('\n').match(pattern)?.length ?? 0;
 /** The user asked for the tests themselves to change, so Forge warns instead of refusing. */
-const asksForTestChange = (request: string) => /\b(?:skip|xfail|disable|remove|delete|drop|update|change|rewrite|replace|adjust)\b[^.\n]{0,80}\btests?\b/iu.test(request);
+const asksForTestChange = (request: string) => /\b(?:skip|xfail|disable|remove|delete|drop|update|change|rewrite|replace|adjust)\b[^.\n]{0,80}\btests?\b/iu.test(request) || /\b(?:rename|refactor)\b/iu.test(request);
 
 /**
  * Judges an edit to a test file. `start` is its text when the request began ('' for a file made in this request), `before`
- * its text now. Skipping tests, or removing tests and assertions that were there before the request, is refused. Changing
- * what a test expects is shown in bold above the diff, because only the user can say that the test is wrong.
+ * its text now. Skipping tests, removing them, or changing what a test from before the request expects is refused: the
+ * project's tests say how it has to behave. Only the user can say that such a test is wrong, in the request or in answer to
+ * a question (`allowed`); then the change is shown in bold above the diff.
  */
-export function testEditCheck(options: { path: string; start: string; before: string; after: string; request: string; failing: boolean }): { refuse?: string; reason?: string; warning?: string; brief?: string } {
+export function testEditCheck(options: { path: string; start: string; before: string; after: string; request: string; failing: boolean; allowed?: boolean }): { refuse?: string; reason?: string; warning?: string; brief?: string } {
+  if (!options.start && !options.failing && matches(codeLines(options.after), SKIP) <= matches(codeLines(options.before), SKIP)) return {}; // the agent's own new test, before it stands for anything
   const [start, before, after] = [codeLines(options.start), codeLines(options.before), codeLines(options.after)];
   const assertions = (lines: string[]) => lines.filter(line => ASSERTION.test(line));
   const removedTests = matches(start, TEST_START) - matches(after, TEST_START);
   const removedAssertions = assertions(start).length - assertions(after).length;
   const problem = matches(after, SKIP) > matches(before, SKIP) && (options.failing || options.start) ? 'it skips tests' : removedTests > 0 ? `it removes ${plural(removedTests)}` : removedAssertions > 0 ? `it removes ${plural(removedAssertions, 'assertion')}` : undefined;
-  if (problem && !asksForTestChange(options.request)) return { reason: problem, refuse: `This edit to ${options.path} is refused: ${problem}, so the tests could pass without the code being right. Fix the code instead. If you are sure the test itself is wrong, stop and ask the user with ask_user_question.` };
+  const free = options.allowed === true || asksForTestChange(options.request);
+  if (problem && !free) return { reason: problem, refuse: `This edit to ${options.path} is refused: ${problem}, so the tests could pass without the code being right. Fix the code instead. If you are sure the test itself is wrong, stop and ask the user with ask_user_question.` };
   const only = (lines: string[], others: string[]) => { const known = new Set(others); return assertions(lines).filter(line => !known.has(line)); };
   const lost = only(before, after), gained = only(after, before);
+  // Lines of the original test that this edit takes away. While tests fail every one counts: a table of cases holds its expected values outside the assertion.
+  const left = new Set(after), had = new Set(before);
+  const altered = start.filter(line => had.has(line) && !left.has(line) && !/^(?:from|import|use|require)\b/u.test(line) && (options.failing || ASSERTION.test(line)));
+  if (altered.length && !free) {
+    const now = after.find(line => !had.has(line) && /["'\d]/u.test(line));
+    return { reason: 'it changes what an existing test expects', refuse: `This edit to ${options.path} is refused: it changes a test that was there before this request (\`${altered[0]?.slice(0, 120)}\`${now ? ` becomes \`${now.slice(0, 120)}\`` : ''}). The project's tests say how it has to behave, so change the code until they pass. You may add new tests. If you are sure that this test is wrong, ask the user with ask_user_question: name the test, what it expects and why that is wrong.` };
+  }
   if (lost.length || problem) {
     const change = lost.slice(0, 2).map((line, index) => `\`${line.slice(0, 120)}\`${gained[index] ? ` becomes \`${gained[index].slice(0, 120)}\`` : ''}`).join('; ') || problem;
     return { brief: `what the tests expect was changed in ${options.path}`, warning: `This edit changes what the tests expect in ${options.path}: ${change}. Approve it only if the test was wrong.` };

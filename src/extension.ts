@@ -45,6 +45,7 @@ export function activate(context: vscode.ExtensionContext): void {
     prepareEdit: (name, argumentsJson) => bridge.prepareEdit(name, argumentsJson),
     settleEdits: allow => bridge.settleEdits(allow),
     beginRequest: (scope, requestText) => bridge.beginRequest(scope, requestText),
+    answered: (question, choice) => bridge.answered(question, choice),
     finishChecklist: () => bridge.finishChecklist(),
     openRequirements: () => bridge.openRequirements(),
     lastCommandResult: () => bridge.lastCommandResult(),

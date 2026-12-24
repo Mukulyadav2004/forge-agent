@@ -10,6 +10,7 @@ import type { EditService } from '../edits/EditService';
 import type { ReviewCommand } from '../edits/review';
 import { ReviewFeedback } from './ReviewFeedback';
 import { describeApproval, StreamedToolCalls } from '../agent/approvalText';
+import { askedTests } from '../context/recovery';
 import type { PendingToolCall } from '../agent/approvalText';
 
 /** One sidebar chat. The live fields on the provider always point at the active chat. */
@@ -88,6 +89,8 @@ export class AgentViewProvider implements vscode.WebviewViewProvider, vscode.Dis
       settleEdits: (allow: boolean) => Promise<void>;
       /** Starts a fresh context budget for a new user request; `scope` limits staged edits to one file (Edit Selection). */
       beginRequest: (scope?: string, requestText?: string) => void;
+      /** The user's answer to a question of the agent. */
+      answered: (question: string, choice: string) => void;
       finishChecklist: () => Array<{ quote: string; file: string }>;
       openRequirements: () => Array<{ quote: string; file: string }>;
       lastCommandResult: () => { command: string; exitCode: number | null; savedAfter?: string } | undefined;
@@ -524,6 +527,7 @@ ${selectedText}`;
       events.push({ type: "user.tool_response", threadId: question.threadId, toolCallId: question.toolCallId, content: choice });
     }
     const saved = chat.questions.splice(0, chat.questions.length);
+    for (const question of saved) this.actions.answered(question.question, answers.find(answer => answer.toolCallId === question.toolCallId)?.choice ?? '');
     chat.busy = true;
     // The same path as an approval: what the agent does next (an edit to review, a command, its summary) needs the same handling.
     this.jobs.unshift(() => this.run(chat, [], undefined, false, { events, questions: saved }));
@@ -630,7 +634,10 @@ ${selectedText}`;
       let overview = !resumes && !chat.session && !selectionScoped ? await this.actions.projectOverview() : '';
       // @file and @symbol mentions in a new request are attached after it starts, so they count in its budget and feed.
       const mentioned = !resumes && !followUp && !selectionScoped ? await this.actions.resolveMentions(requestText) : '';
-      if (mentioned) overview = [overview, mentioned].filter(Boolean).join('\n\n');
+      const decides = !resumes && !followUp && !selectionScoped ? askedTests(requestText) : undefined;
+      // Seeing the project's own tests fail first tells the agent more about the bug than a test it writes itself.
+      const first = decides ? `Forge: the request names the test run that decides, \`${decides.command}\`. Run exactly that once before your first edit. It shows what fails now, and the failing tests show what the project expects. After your last edit it has to pass; a narrower run does not count.` : '';
+      overview = [overview, mentioned, first].filter(Boolean).join('\n\n');
       const preparedInput: TrueForgeApi.CreateTurnSessionsStreamRequest['input'] = [];
       const feedback = input?.length && input.every(event => event.type === 'user.message') ? this.reviewFeedback.message() : undefined;
       if (feedback) preparedInput.push({ type: 'user.message', content: feedback });

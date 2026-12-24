@@ -15,6 +15,13 @@ test('a new_text with a backslash before every quote is repaired, and so is one 
   assert.equal(repairQuoting({ path: 'a.py', source: '', newText: '    raise ValueError(\\"say \\\\\\"hi\\\\\\"\\")' }).newText, '    raise ValueError("say \\"hi\\"")', 'A quote that has to stay escaped keeps one backslash.');
 });
 
+test('an edit escaped as a whole, line breaks too, becomes lines again', () => {
+  const code = '    import math\n\n    fmt = f".{precision}g"\n    if x:\n        return "a\\nb"\n', folded = JSON.stringify(code).slice(1, -1);
+  assert.equal(repairQuoting({ path: 'a.py', source: '', newText: folded }).newText, code);
+  assert.deepEqual(repairQuoting({ path: 'a.py', source: `def f():\n${code}`, oldText: folded, newText: folded.replace('if x', 'if y') }), { oldText: code, newText: code.replace('if x', 'if y') });
+  assert.equal(repairQuoting({ path: 'a.py', source: '', newText: '    text = "a\\nb\\nc"' }), undefined, 'A \\n inside quotes belongs there.');
+});
+
 test('an old_text is only changed when the file proves it', () => {
   const source = '            if hide_input:\n                echo(_("Error: The value you entered was invalid."), err=err)\n';
   const fixed = '                echo(_("Error: {e.message}").format(e=e), err=err)\n';
