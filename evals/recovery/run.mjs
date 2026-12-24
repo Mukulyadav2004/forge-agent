@@ -44,7 +44,7 @@ try {
     if (spent >= maxRequests) { stopped = `Stopped at ${spent} model requests (--max-requests ${maxRequests}).`; break outer; }
     const task = JSON.parse(readFileSync(join(tasksFolder, name, 'task.json'), 'utf8'));
     const workspace = prepareWorkspace(join(tasksFolder, name, 'workspace'));
-    const run = await runForge({ bundle: version.bundle, baseUrl: harness.baseUrl, model: modelFor(name), workspace, request: task.request, reviewer: values.reviewer });
+    const run = await runForge({ bundle: version.bundle, baseUrl: harness.baseUrl, model: modelFor(name), workspace, request: task.request, reviewer: values.reviewer, ...(scripted ? {} : { paceMs: 60_000 / rpm }) });
     const facts = measure({ run, workspace, task, hiddenFolder: join(tasksFolder, name, 'hidden') });
     rmSync(workspace, { recursive: true, force: true });
     const row = { task: name, run: number, version: version.name, model: modelFor(name), ...facts };

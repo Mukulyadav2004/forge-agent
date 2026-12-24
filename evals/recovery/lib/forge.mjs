@@ -85,7 +85,7 @@ export async function addProvider(baseUrl, provider) {
 export function prepareWorkspace(source, target = realpathSync(mkdtempSync(join(tmpdir(), 'forge-eval-work-')))) {
   cpSync(source, target, { recursive: true });
   const git = args => { const result = spawnSync('git', args, { cwd: target, encoding: 'utf8' }); if (result.status !== 0) throw new Error(result.stderr); };
-  writeFileSync(join(target, '.gitignore'), '__pycache__/\n');
+  writeFileSync(join(target, '.gitignore'), '__pycache__/\n.venv/\n.pytest_cache/\n');
   git(['init', '-q']); git(['add', '-A']); git(['-c', 'user.name=Forge demo', '-c', 'user.email=demo@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Start']);
   return target;
 }
@@ -95,9 +95,12 @@ async function recorded(baseUrl, sessionId) {
   const get = async path => (await fetch(`${baseUrl}/api/v1/sessions/${sessionId}${path}`)).json();
   const usage = { requests: 0, inputTokens: 0, outputTokens: 0, errors: [] };
   const events = new Map();
-  if (!sessionId) return { usage: { ...usage, errors: ['the session never started'] }, events: [] };
-  for (const turn of (await get('/turns?limit=25')).data ?? []) {
-    if (turn.state?.status === 'error') usage.errors.push(String(turn.state.message ?? '').split('\n')[0].slice(0, 200));
+  if (!sessionId) return { usage: { ...usage, unfinished: 'the session never started' }, events: [] };
+  const turns = [...(await get('/turns?limit=25')).data ?? []].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+  for (const turn of turns) {
+    const failed = turn.state?.status === 'error' ? String(turn.state.message ?? '').split('\n')[0].slice(0, 200) : undefined;
+    if (failed) usage.errors.push(failed);
+    usage.unfinished = failed; // Forge retries a temporary error in a new turn, so only an error in the last turn ended the run
     for (const item of (await get(`/turns/${turn.id}/events?limit=500`)).data ?? []) { const event = item.event ?? item; events.set(event.id ?? JSON.stringify(event), event); }
   }
   const sorted = [...events.values()].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
@@ -105,11 +108,11 @@ async function recorded(baseUrl, sessionId) {
   return { usage, events: sorted };
 }
 
-/** One request to the agent in a workspace. reviewer: 'trusting' approves whatever Forge lets through; 'careful' also reads its warnings. */
-export async function runForge({ bundle, baseUrl, model, workspace, request, settings = {}, reviewer = 'trusting', timeoutMs = 300_000 }) {
+/** One request to the agent in a workspace. reviewer: 'trusting' approves whatever Forge lets through; 'careful' also reads its warnings. paceMs: least time between two approvals, for a limit per minute. */
+export async function runForge({ bundle, baseUrl, model, workspace, request, settings = {}, reviewer = 'trusting', timeoutMs = 300_000, paceMs = 0 }) {
   const folder = mkdtempSync(join(tmpdir(), 'forge-eval-run-'));
   const result = join(folder, 'result.json'), config = join(folder, 'options.json');
-  writeFileSync(config, JSON.stringify({ bundle, baseUrl, model, workspace, request, settings, reviewer, timeoutMs, appRoot: editorRoot(), result }));
+  writeFileSync(config, JSON.stringify({ bundle, baseUrl, model, workspace, request, settings, reviewer, timeoutMs, paceMs, appRoot: editorRoot(), result }));
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT; // set when this runs inside "node --test"; the agent's own "node --test" would then run nothing and pass
   const child = spawn(process.execPath, [join(here, 'run-once.mjs'), config], { env, stdio: ['ignore', 'pipe', 'pipe'] });

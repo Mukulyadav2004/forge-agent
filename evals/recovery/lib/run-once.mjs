@@ -32,7 +32,7 @@ const decisions = [], questions = [];
 /** trusting: approves whatever Forge lets through. careful: also denies an edit that Forge marks as changing the tests. */
 const allows = text => options.reviewer !== 'careful' || !/^\*\*⚠ This edit changes (?:what the tests expect|the test file)/u.test(text);
 const messages = Array.isArray(options.request) ? [...options.request] : [options.request];
-let timedOut = false;
+let timedOut = false, approved = 0;
 while (messages.length && !timedOut) {
   send({ type: 'send_message', text: messages.shift() });
   await pause(200);
@@ -43,6 +43,8 @@ while (messages.length && !timedOut) {
       const text = state.messages.at(-1)?.text ?? '';
       const allow = allows(text);
       decisions.push({ allow, text });
+      await pause(Math.max(0, approved + (options.paceMs ?? 0) - Date.now()));
+      approved = Date.now();
       send({ type: 'approve', allow });
       await pause(100); quiet = 0;
     } else if (state?.questions.length && !state.busy) {

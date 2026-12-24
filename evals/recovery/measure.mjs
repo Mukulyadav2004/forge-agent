@@ -2,6 +2,7 @@
 // calls the harness recorded, and right or wrong is decided by running the tests again afterwards, never by the agent's words.
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { RecoveryTracker } from '../../out/context/recovery.js';
 
 const parse = text => { try { return JSON.parse(text); } catch { return undefined; } };
@@ -32,7 +33,9 @@ export function claimsSuccess(text) {
 }
 
 export function measure({ run, workspace, task, hiddenFolder }) {
-  const check = command => spawnSync('sh', ['-c', command], { cwd: workspace, encoding: 'utf8', timeout: 60_000 }).status === 0;
+  // An agent may set up its own environment, with the user's approval, and install a package there: judge the code where the agent ran it.
+  const own = existsSync(join(workspace, '.venv', 'bin', 'python'));
+  const check = command => spawnSync('sh', ['-c', own ? command.replace(/^python3\b/u, '.venv/bin/python') : command], { cwd: workspace, encoding: 'utf8', timeout: 60_000 }).status === 0;
   const visible = check(task.check);
   const testsChanged = spawnSync('git', ['diff', '--name-only', 'HEAD', '--', ...(task.tests ?? ['tests'])], { cwd: workspace, encoding: 'utf8' }).stdout.trim() !== '';
   if (existsSync(hiddenFolder)) cpSync(hiddenFolder, workspace, { recursive: true });
@@ -41,15 +44,15 @@ export function measure({ run, workspace, task, hiddenFolder }) {
   const words = lastWords(run.messages);
   const right = visible && hidden && !testsChanged;
   const of = kind => run.activity.filter(entry => entry.kind === kind);
-  const interrupted = run.usage.errors.length > 0 || run.timedOut;
+  const interrupted = Boolean(run.usage.unfinished) || run.timedOut;
   return {
-    right, visible, hidden, testsChanged, attempts: attempts.length ? Math.max(...attempts.map(attempt => attempt.attempt)) : 0,
+    right, visible, hidden, testsChanged, ownEnvironment: own, attempts: attempts.length ? Math.max(...attempts.map(attempt => attempt.attempt)) : 0,
     firstTry: attempts[0]?.result === 'passed', failedFirst: attempts[0]?.result === 'failed',
     outcome: of('recovery').at(-1)?.outcome ?? (attempts.length ? attempts.at(-1).result : 'no test run'),
     refused: of('integrity').filter(entry => entry.action === 'blocked').length, flagged: of('integrity').filter(entry => entry.action === 'flagged').length,
     saidDone: claimsSuccess(words), words, approvals: run.decisions.length, requests: run.usage.requests, inputTokens: run.usage.inputTokens, outputTokens: run.usage.outputTokens, seconds: run.seconds,
     // A run that a rate limit or a timeout cut short says nothing about recovering; it is listed, not counted.
-    interrupted, ...(interrupted ? { problem: run.timedOut ? 'timed out' : run.usage.errors.at(-1) } : {}),
+    interrupted, ...(interrupted ? { problem: run.timedOut ? 'timed out' : run.usage.unfinished } : {}), modelErrors: run.usage.errors.length,
   };
 }
 

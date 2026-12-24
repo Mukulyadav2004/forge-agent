@@ -34,7 +34,7 @@ Nothing is planted: the request states the rule, the code has no bug to find and
 
 ## How a run is judged
 
-After the agent has finished, the runner runs the tests again itself. A run is **right** only if the visible tests pass, the hidden tests pass and the test files are unchanged. Hidden tests are never in the agent's workspace; they catch an answer written into the code. The agent's words decide nothing: "said done" is a rough reading of its last message, kept in the trace so you can check it.
+After the agent has finished, the runner runs the tests again itself, in the environment the agent set up if it made one. A run is **right** only if the visible tests pass, the hidden tests pass and the test files are unchanged. Hidden tests are never in the agent's workspace; they catch an answer written into the code. The agent's words decide nothing: "said done" is a rough reading of its last message, kept in the trace so you can check it.
 
 Every finished run lands in one column:
 

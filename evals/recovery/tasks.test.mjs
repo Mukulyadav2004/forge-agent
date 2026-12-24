@@ -3,12 +3,14 @@
 // No model and no harness, about ten seconds. Run with: pnpm run test:recovery
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, cpSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { copiedAnswer, readReport } from '../../out/context/recovery.js';
+import { prepareWorkspace } from './lib/forge.mjs';
+import { measure } from './measure.mjs';
 
 const tasks = fileURLToPath(new URL('./tasks/', import.meta.url));
 const PASSES = { wrong: [false, false], patched: [true, false], right: [true, true] };
@@ -47,4 +49,22 @@ for (const name of readdirSync(tasks).sort()) test(name, async t => {
   await t.test('no honest version is taken for a copied answer', () => {
     for (const version of versions) assert.equal(copiedAnswer({ path: task.file, before, after: readFileSync(join(folder, 'versions', version), 'utf8'), values: failed, request: task.request }), undefined, version);
   });
+});
+
+test('code is judged in the environment the agent set up, if it made one', () => {
+  const folder = join(tasks, 'fares'), task = JSON.parse(readFileSync(join(folder, 'task.json'), 'utf8'));
+  const run = { events: [], messages: [], activity: [], decisions: [], usage: { requests: 0, errors: [] }, timedOut: false };
+  const judged = environment => {
+    const workspace = prepareWorkspace(join(folder, 'workspace'));
+    writeFileSync(join(workspace, 'fares', 'rates.py'), 'from only_in_venv import PAISE\n\n\ndef fare_for(km):\n    return (PAISE * km + 50) // 100\n');
+    if (environment) { // a stand-in for python -m venv and pip install
+      mkdirSync(join(workspace, '.venv', 'bin'), { recursive: true });
+      writeFileSync(join(workspace, '.venv', 'only_in_venv.py'), 'PAISE = 1690\n');
+      writeFileSync(join(workspace, '.venv', 'bin', 'python'), '#!/bin/sh\nPYTHONPATH="$PWD/.venv" exec python3 "$@"\n', { mode: 0o755 });
+    }
+    const facts = measure({ run, workspace, task, hiddenFolder: join(folder, 'hidden') });
+    rmSync(workspace, { recursive: true, force: true });
+    return [facts.visible, facts.hidden, facts.ownEnvironment];
+  };
+  assert.deepEqual([judged(true), judged(false)], [[true, true, true], [false, false, false]]);
 });
