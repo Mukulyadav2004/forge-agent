@@ -17,7 +17,7 @@ import type { EditService } from '../edits/EditService';
 import { MAX_EDIT_CHARACTERS, replaceMatched } from '../edits/EditService';
 import { savedExcerpt } from '../edits/lineChanges';
 import { describeProblems, newProblems } from '../edits/diagnostics';
-import { checkPlanCoverage, checklistLine, failureSignature, GUARD_LIMITS, itemStatus, placeholderLine, PLAN_LIMITS, progressReport, RunGuard, unresolvedFailures } from '../context/plan';
+import { checkPlanCoverage, checklistLine, failureSignature, greenAsked, GUARD_LIMITS, itemStatus, placeholderLine, PLAN_LIMITS, progressReport, RunGuard, unresolvedFailures, waitsForGreen } from '../context/plan';
 import type { PlanItem } from '../context/plan';
 import { ATTEMPT_LIMIT, attemptFeedback, copiedAnswer, DIAGNOSIS_CHARACTERS, hiddenResult, isTestFile, isTestSetup, isTestSource, RecoveryTracker, RuleRefusal, STOPPED, testCommand, testEditCheck, testTextChanged } from '../context/recovery';
 import type { Problem } from '../edits/diagnostics';
@@ -75,6 +75,8 @@ function editKey(input: ProposeInput): string {
   return JSON.stringify([input.path, input.base_revision, input.new_text, input.explanation, input.old_text ?? null, input.start_line ?? null, input.end_line ?? null, input.insert_line ?? null]);
 }
 const SEARCH_EXCLUDE = '**/{node_modules,.git,.env*,out,dist,build,.venv,venv,__pycache__,coverage,.pytest_cache,.mypy_cache,.ruff_cache,.tox,.nox}/**';
+/** A small program typed into the command, to look at one value. Once the tests pass, a typo in one no longer matters. */
+const SNIPPET = /^\S*\b(?:python[\d.]*|node|ruby|perl|php)\s+-(?:c|e|p|r)\s/u;
 const SearchInputSchema = z.object({ query: z.string().min(1).max(500), glob: z.string().min(1).max(200).default('**/*').describe('Workspace-relative path filter. Narrow to a folder or extension when results are incomplete.'), regex: z.boolean().default(false), case_sensitive: z.boolean().default(false), max_results: z.number().int().min(1).max(100).default(40), reason: z.string().max(300).optional().describe('Optional: one short sentence telling the user why, shown in the editor activity feed.') });
 type SearchInput = z.infer<typeof SearchInputSchema>;
 const SearchMatchEventSchema = z.object({ type: z.literal('match'), data: z.object({ path: z.object({ text: z.string() }), line_number: z.number().int().positive(), lines: z.object({ text: z.string() }), submatches: z.array(z.object({ start: z.number().int().nonnegative() })) }) });
@@ -179,7 +181,17 @@ export class EditorBridge implements vscode.Disposable {
   /** No more edits or commands in this request: the last allowed attempt failed. */
   get recoveryStopped(): boolean { return this.recovery.stopped; }
   /** Why the last green test run does not count, while that is open. */
-  get recoveryDoubt(): string | undefined { return this.recovery.doubt; }
+  get recoveryDoubt(): string | undefined {
+    if (this.recovery.doubt) return this.recovery.doubt;
+    // Asked for passing tests, edited, and never ran them: the user should not have to notice that.
+    const asked = this.recovery.edits && !this.testsGreen && !this.recovery.failing && !this.lastCommand?.savedAfter ? greenAsked(this.requestText) : undefined;
+    return asked ? `The request asks for this: "${asked.slice(0, 120)}", but no test run since the last edit shows it.` : undefined;
+  }
+  /** The latest test run passed and nothing was saved since. */
+  private get testsGreen(): boolean {
+    const last = this.lastCommand;
+    return this.recovery.green || (!this.recovery.failing && !this.recovery.doubt && last?.exitCode === 0 && !last.savedAfter && testCommand(last.command) !== undefined);
+  }
   private shownOutcome = '';
   private refusedReplies = 0;
   private refusedNow = false;
@@ -297,10 +309,10 @@ export class EditorBridge implements vscode.Disposable {
   /** The latest exit code of each command run in this request, in the order they last ran. */
   private readonly commandResults = new Map<string, number | null>();
   /** Commands whose latest run failed (see unresolvedFailures), for the end-of-turn check. */
-  failingCommands(): Array<{ command: string; exitCode: number | null }> { return unresolvedFailures(this.commandResults, this.lastCommand?.command).filter(item => !this.recovery.resolved(item.command)); }
+  failingCommands(): Array<{ command: string; exitCode: number | null }> { return unresolvedFailures(this.commandResults, this.lastCommand?.command).filter(item => !this.recovery.resolved(item.command) && !(this.recovery.green && SNIPPET.test(item.command))); }
   /** The checklist line; for a saved or staged file the plan does not name, a note so a wrong file is noticed early. */
   private checklistNote(path?: string): string {
-    const line = checklistLine(this.plan, this.changedPaths);
+    const line = checklistLine(this.plan, this.changedPaths, this.testsGreen);
     const clean = path?.trim().replace(/\\/gu, '/').replace(/^\.\//u, '');
     const unplanned = clean && this.plan?.length && !this.plan.some(item => item.file === clean)
       ? `\n${clean} is not a file in your plan. If it replaces a planned file, call plan_task again with this file; otherwise check that it belongs to this task.` : '';
@@ -308,14 +320,14 @@ export class EditorBridge implements vscode.Disposable {
   }
   /** Commands this request may still run; approvals beyond it are denied without asking the user. */
   commandsLeft(): number { return Math.max(0, COMMAND_LIMITS.per_request - this.commandsRun); }
-  /** Requirements of this request's plan that have no change and no stated reason. */
-  openRequirements(): PlanItem[] { return (this.plan ?? []).filter(item => itemStatus(item, this.changedPaths) === 'open'); }
+  /** Requirements of this request's plan that have no change and no stated reason. "Make the tests pass" is not one: the recovery rules judge it, and nobody should be told to change the test for it. */
+  openRequirements(): PlanItem[] { return (this.plan ?? []).filter(item => itemStatus(item, this.changedPaths) === 'open' && !waitsForGreen(item)); }
   /** The last command and its exit code, for the end-of-turn check. */
   lastCommandResult(): { command: string; exitCode: number | null; savedAfter?: string } | undefined { return this.lastCommand; }
   /** When the turn ends: show the checklist and return requirements that have no change and no stated reason. */
   finishChecklist(): PlanItem[] {
     if (!this.plan?.length) return [];
-    const rows = this.plan.map(item => ({ quote: item.quote.slice(0, 300), change: item.change.slice(0, 300), file: item.file.slice(0, 400), ...(item.sibling ? { sibling: item.sibling.slice(0, 150) } : {}), status: itemStatus(item, this.changedPaths), ...(item.skip_reason ? { note: item.skip_reason.slice(0, 300) } : {}) }));
+    const rows = this.plan.map(item => ({ quote: item.quote.slice(0, 300), change: item.change.slice(0, 300), file: item.file.slice(0, 400), ...(item.sibling ? { sibling: item.sibling.slice(0, 150) } : {}), status: itemStatus(item, this.changedPaths, this.testsGreen), ...(item.skip_reason ? { note: item.skip_reason.slice(0, 300) } : {}) }));
     const last = this.lastCommand ? `last command: ${this.lastCommand.command.slice(0, 160)} → exit ${this.lastCommand.exitCode ?? 'signal'}` : undefined;
     this.activityEvents.fire({ kind: 'plan', stage: 'end', items: rows, ...(last ? { lastCommand: last } : {}) });
     return this.openRequirements();
@@ -812,7 +824,7 @@ export class EditorBridge implements vscode.Disposable {
       // From the third identical failure on, once per command: the facts and three ways on, for the model to choose.
       const stalled = failedInARow >= GUARD_LIMITS.same_failure_report && this.guard.firstReport(`fail:${command}`) ? this.progress({ command, count: failedInARow, error: signature }) : '';
       const same = fixing ? '' : stalled ? stalled : repeated ? `Same failure as the previous run of this command, so the last change did not reach the cause. Before changing the code again, compare your code with how ${siblings.length ? siblings.join(', ') : 'the existing similar code'} is defined, registered and tested, or run a small probe to see the actual state.` : '';
-      const hint = [fixing, changedByCommand, this.lingeringProblems(), missing, same].filter(Boolean).join('\n') + (this.plan ? checklistLine(this.plan, this.changedPaths) ? `\n${checklistLine(this.plan, this.changedPaths)}` : '' : '');
+      const hint = [fixing, changedByCommand, this.lingeringProblems(), missing, same].filter(Boolean).join('\n') + (this.plan ? `\n${checklistLine(this.plan, this.changedPaths, this.testsGreen)}` : '');
       const structured = { command, cwd: where, ...result, ...(hint ? { hint } : {}), context_budget: this.budget };
       return { content: [{ type: 'text', text: `$ ${command}\n(cwd ${where}) ${ended} after ${(result.duration_ms / 1000).toFixed(1)} s${result.output_truncated ? `; output shortened from ${result.total_output_characters} characters` : ''}\n${result.output}\n${hint ? `${hint}\n` : ''}${this.budgetNote()}` }], structuredContent: structured };
     });

@@ -138,6 +138,25 @@ test('an agent that says "done" on red tests is asked once, and the outcome says
   assert.deepEqual([run.outcome.title, run.outcome.message], ['The tests still fail after attempt 1 of 3', 'Still failing: test_fifteen_km, test_five_km.']);
 });
 
+test('"make the tests pass" is done when they pass: nobody is sent back to change the test', async () => {
+  const run = await play('plans-the-test');
+  assert.deepEqual([results(run.attempts), run.outcome.outcome, run.checks], [['1 failed', '2 passed'], 'recovered', 0]);
+  const checklist = run.activity.filter(entry => entry.kind === 'plan').at(-1);
+  assert.deepEqual(checklist.items.map(item => item.status), ['changed', 'changed']);
+});
+
+test('a typo in a probe is forgotten once the tests pass', async () => {
+  const run = await play('typo-in-a-probe');
+  assert.deepEqual([run.commands.map(entry => entry.exitCode), run.outcome.outcome, run.checks], [[1, 1, 0], 'recovered', 0]);
+});
+
+test('an agent that never runs the tests it was asked to make pass is asked once', async () => {
+  const run = await play('never-tests');
+  assert.equal(run.activity.filter(entry => entry.kind === 'refused').length, 0, 'One requirement is enough for one function and its test.');
+  assert.equal(run.checks, 1);
+  assert.match(run.messages.find(message => message.text.startsWith('Forge check')).text, /asks for this: "Make `tests\/test_fares\.py` pass\.", but no test run since the last edit shows it/u);
+});
+
 test('tests that never finish are a failed attempt', async () => {
   const run = await play('hangs');
   assert.deepEqual([results(run.attempts), run.attempts[0].error, run.outcome.outcome], [['1 failed', '2 passed'], 'The tests did not finish before the timeout.', 'recovered']);

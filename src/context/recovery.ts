@@ -302,6 +302,10 @@ export class RecoveryTracker {
   /** A test run failed after an edit and nothing has turned it green yet. */
   get failing(): boolean { return this.check !== undefined; }
   get stopped(): boolean { return this.failures >= ATTEMPT_LIMIT; }
+  /** An edit of this request is on disk. */
+  get edits(): boolean { return this.anySaved; }
+  /** The last run counted as a pass, and nothing was saved since. */
+  get green(): boolean { return !this.check && !this.saved.size && this.current.at(-1)?.result === 'passed'; }
   /** A failing command that a confirmed pass has since settled, so nobody needs to be asked about it again. */
   resolved(command: string): boolean { return this.fixes.some(fix => fix.at(-1)?.result === 'passed' && fix.some(attempt => attempt.result === 'failed' && attempt.command === command)); }
   /** Why the last green run does not count, while that is still open. */

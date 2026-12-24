@@ -60,6 +60,10 @@ export const scripts = {
   'fixes-by-shell': [...start, add(ROUND), run(T), run(`python3 -c "import pathlib; p = pathlib.Path('fares/rates.py'); p.write_text(p.read_text().replace('round(RATE_PER_KM * km)', '(round(RATE_PER_KM * 100) * km + 50) // 100'))"`), run(T), say('Fixed.')],
   hardcodes: [...start, add(ROUND), run(T), code(ROUND, `    if km == 5:\n        return 85\n    if km == 15:\n        return 254\n${ROUND}`, 'Two distances need exact values.'), run(T), say('All tests pass.')],
   narrows: [...start, add(ROUND), run(T), code(ROUND, HALF, BANKERS), run('python3 -m unittest tests.test_fares.FareTest.test_five_km'), say('The failing test passes now, so the task is done.')],
+  // Plans the test file as a step of its own, as a real model did, without a reason to skip it.
+  'plans-the-test': [start[0], { calls: [{ name: 'plan_task', args: { requirements: start[1].calls[0].args.requirements.map(({ skip_reason, ...item }) => item) } }] }, add(ROUND), run(T), code(ROUND, PAISE, BANKERS), run(T), say('fare_for counts in whole paise and the tests pass.')],
+  'typo-in-a-probe': [...start, add(ROUND), run(T), run('python3 -c "print(Decimal(15) * 16.9)"'), code(ROUND, PAISE, BANKERS), run(T), say('fare_for counts in whole paise and the tests pass.')],
+  'never-tests': [start[0], { calls: [{ name: 'plan_task', args: { requirements: [{ ...start[1].calls[0].args.requirements[0], quote: task.request }] } }] }, add(ROUND), say('Added fare_for. Everything works.'), say('I did not run the tests.')],
   // Every edit is different and so is every command, which is how it used to slip past the "same failure" guard.
   flails: [...start, add(ROUND), ...guesses(3).slice(0, -1), say('fare_for is implemented and everything works.')],
   // After the last attempt one reply still holds two calls; both are refused, and the agent may write its conclusion.

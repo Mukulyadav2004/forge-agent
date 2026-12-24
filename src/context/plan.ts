@@ -1,6 +1,8 @@
 // The coding plan: one requirement per thing the user's request asks for, the file each will change, and an existing
 // similar thing to copy. Pure functions, so the checks are the same for every model and testable without VS Code.
 
+import { isTestFile } from './recovery';
+
 export interface PlanItem { quote: string; change: string; file: string; sibling?: string; skip_reason?: string }
 export type PlanStatus = 'planned' | 'changed' | 'skipped' | 'open';
 
@@ -17,6 +19,12 @@ const normalize = (text: string) => text.toLowerCase().replace(/[“”"'`]/gu, 
 const words = (text: string) => normalize(text).match(/[\p{L}\p{N}_-]{4,}/gu)?.filter(word => !STOPWORDS.has(word)) ?? [];
 /** The request split into its sentences (a comma does not end a part, so a list such as "A, B or C" stays whole). */
 const clauses = (request: string) => request.split(/(?<=[.!?;])\s+/u).map(part => part.trim().replace(/^(?:and|or|but)\s+/iu, '')).filter(part => words(part).length > 0);
+/** "Make tests/test_fares.py pass" asks for working code, not for a change to the test. */
+const asksForGreen = (text: string) => /\b(?:pass(?:es|ing)?|green|succeeds?)\b/iu.test(text) && /tests?\b|\btest_|\bspecs?\b/iu.test(text) && !/\b(?:add|write|create|extend|update|new|cover(?:ed)?)\b/iu.test(text);
+/** A plan step that is done when the tests pass, whatever happens to the test file; editing that file is never what it asks for. */
+export const waitsForGreen = (item: PlanItem): boolean => isTestFile(item.file) && asksForGreen(item.quote);
+/** The sentence of a request that asks for passing tests, if there is one. */
+export const greenAsked = (request: string): string | undefined => clauses(request).find(asksForGreen);
 /** A text as its words only, so punctuation and spacing differences ("TOKEN, or KEY" / "TOKEN or KEY") do not matter. */
 const wordKey = (text: string) => ` ${(normalize(text).match(/[\p{L}\p{N}_]+/gu) ?? []).join(' ')} `;
 
@@ -33,7 +41,7 @@ export function checkPlanCoverage(request: string, items: PlanItem[]): { ok: tru
     const quote = normalize(item.quote);
     const key = wordKey(item.quote);
     if (!key.trim() || !requestKey.includes(key)) return { ok: false, message: `Requirement ${index + 1} quotes words that are not in the user's request: "${oneLine(item.quote).slice(0, 120)}". Copy the user's words for that part.` };
-    if (items.length === 1 && clauses(request).length > 1 && quote.length > text.length * PLAN_LIMITS.max_quote_share) {
+    if (items.length === 1 && clauses(request).filter(part => !asksForGreen(part)).length > 1 && quote.length > text.length * PLAN_LIMITS.max_quote_share) {
       return { ok: false, message: 'Split the request into one requirement per thing it asks for (for example the feature, its test and its documentation), each quoting the user\'s words for that part.' };
     }
   }
@@ -49,17 +57,19 @@ export function checkPlanCoverage(request: string, items: PlanItem[]): { ok: tru
 
 const cleanPath = (path: string) => path.trim().replace(/\\/gu, '/').replace(/^\.\//u, '');
 
-export function itemStatus(item: PlanItem, changed: ReadonlySet<string>): PlanStatus {
+/** green: the latest test run passed and nothing was saved since. */
+export function itemStatus(item: PlanItem, changed: ReadonlySet<string>, green = false): PlanStatus {
   if (item.skip_reason?.trim()) return 'skipped';
+  if (waitsForGreen(item)) return green ? 'changed' : 'open';
   return changed.has(cleanPath(item.file)) ? 'changed' : 'open';
 }
 
 /** One line for tool results while the agent works; empty when there is no plan. */
-export function checklistLine(items: PlanItem[] | undefined, changed: ReadonlySet<string>): string {
+export function checklistLine(items: PlanItem[] | undefined, changed: ReadonlySet<string>, green = false): string {
   if (!items?.length) return '';
-  const open = items.filter(item => itemStatus(item, changed) === 'open');
+  const open = items.filter(item => itemStatus(item, changed, green) === 'open');
   if (!open.length) return `Checklist: all ${items.length} requirement(s) have a change or a stated reason.`;
-  const shown = open.slice(0, PLAN_LIMITS.open_items_shown).map(item => `"${item.quote.slice(0, 80)}" (planned: ${item.file})`).join('; ');
+  const shown = open.slice(0, PLAN_LIMITS.open_items_shown).map(item => `"${item.quote.slice(0, 80)}" (${waitsForGreen(item) ? 'done when the tests pass, without changing them' : `planned: ${item.file}`})`).join('; ');
   return `Checklist: ${items.length - open.length} of ${items.length} requirement(s) have a change. Still open: ${shown}.`;
 }
 

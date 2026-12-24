@@ -453,7 +453,7 @@ test('a session gets the model identity, the workspace AGENTS.md or CLAUDE.md, a
 });
 
 test('plan_task covers the user\'s words, the checklist tracks changed files, and repeated failures are recognised', async () => {
-  const { checkPlanCoverage, checklistLine, failureSignature, itemStatus } = await import('../out/context/plan.js');
+  const { checkPlanCoverage, checklistLine, failureSignature, greenAsked, itemStatus } = await import('../out/context/plan.js');
   const request = 'Add a new built-in CLI command flask config that prints the loaded application\'s configuration as JSON, masking the values of any key containing SECRET, PASSWORD, TOKEN or KEY as "***". It must appear in flask --help, be covered by a test, and be documented alongside the other built-in commands.';
   const feature = { quote: 'Add a new built-in CLI command flask config that prints the loaded application\'s configuration as JSON, masking the values of any key containing SECRET, PASSWORD, TOKEN or KEY as "***"', change: 'Add config_command', file: 'src/flask/cli.py', sibling: 'routes_command' };
   const help = { quote: 'It must appear in flask --help', change: 'Register it in FlaskGroup', file: 'src/flask/cli.py' };
@@ -477,6 +477,16 @@ test('plan_task covers the user\'s words, the checklist tracks changed files, an
   assert.equal(checklistLine(plan, changed), 'Checklist: 4 of 5 requirement(s) have a change. Still open: "be documented alongside the other built-in commands" (planned: docs/cli.rst).');
   assert.equal(checklistLine(plan, new Set([...changed, 'docs/cli.rst'])), 'Checklist: all 5 requirement(s) have a change or a stated reason.');
   assert.equal(checklistLine(undefined, changed), '');
+  // "Make the tests pass" asks for code. Only green tests settle it, and changing the test never does.
+  const fares = 'Add `fare_for(km)` to `fares/rates.py`: charge `RATE_PER_KM` for each km. Make `tests/test_fares.py` pass.';
+  const add = { quote: 'Add `fare_for(km)` to `fares/rates.py`: charge `RATE_PER_KM` for each km.', change: 'Add fare_for', file: 'fares/rates.py' };
+  const pass = { quote: 'Make `tests/test_fares.py` pass.', change: 'Run the test', file: 'tests/test_fares.py' };
+  assert.deepEqual(checkPlanCoverage(fares, [{ ...add, quote: fares }]), { ok: true }, 'One thing to build and its test is one requirement.');
+  assert.deepEqual([greenAsked(fares), greenAsked(request), greenAsked('Add a test and make sure it passes.')], ['Make `tests/test_fares.py` pass.', undefined, undefined]);
+  assert.deepEqual([itemStatus(pass, new Set(['tests/test_fares.py'])), itemStatus(pass, new Set(), true)], ['open', 'changed']);
+  assert.equal(itemStatus(test, new Set(), true), 'open', 'Writing a test is work: green tests do not settle it.');
+  assert.equal(itemStatus({ ...pass, quote: 'Add a test so the suite passes' }, new Set(), true), 'open');
+  assert.equal(checklistLine([add, pass], new Set(['fares/rates.py'])), 'Checklist: 1 of 2 requirement(s) have a change. Still open: "Make `tests/test_fares.py` pass." (done when the tests pass, without changing them).');
   const first = "E   AssertionError: No such command 'config'.\n1 failed in 0.03s\n<Result at 0x10a1b2c3d>";
   const second = "E   AssertionError: No such command 'config'.\n1 failed in 0.05s\n<Result at 0x99ffee00>";
   assert.equal(failureSignature(first), failureSignature(second), 'Timings and addresses do not make two identical failures differ.');
