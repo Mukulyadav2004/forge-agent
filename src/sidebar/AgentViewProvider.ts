@@ -16,6 +16,8 @@ import type { PendingToolCall } from '../agent/approvalText';
 /** One sidebar chat. The live fields on the provider always point at the active chat. */
 /** Tools whose approval is a review of a staged change (save on approve). */
 const isEditTool = (name: string | undefined) => name === 'propose_edit' || name === 'write_file';
+/** Sent after a rate limit or a lost connection in the middle of a request. */
+const RESUME = 'Forge: the connection to the model broke off, and nothing else changed. Everything above still holds: the files you read, the edits that were saved, the test results and the attempts already used. Go on with the next step; do not start over.';
 
 interface HeldChat {
   id: string;
@@ -591,7 +593,7 @@ ${selectedText}`;
       const seconds = transient && attempt < delays.length ? asked : undefined;
       if (seconds !== undefined) {
         attempt++;
-        say(`**Model error** on \`${chat.session.model}\`: ${summary}\n\nRetrying in ${seconds} s${retryAfterSeconds !== undefined ? ', as the provider asked' : ''} (attempt ${attempt} of ${delays.length}). No files were changed.`);
+        say(`**Model error** on \`${chat.session.model}\`: ${summary}\n\nRetrying in ${seconds} s${retryAfterSeconds !== undefined ? ', as the provider asked' : ''} (retry ${attempt} of ${delays.length}). ${chat.session.canResume ? 'The agent then goes on where it stopped.' : 'No files were changed.'}`);
         for (let waited = 0; waited < seconds * 1000 && !chat.cancellationRequested; waited += 100) await new Promise(resolve => setTimeout(resolve, 100));
         if (chat.cancellationRequested) return;
       } else if (fallback && fallback !== chat.session.model) {
@@ -603,7 +605,10 @@ ${selectedText}`;
         return;
       }
       chat.turnError = undefined;
-      await chat.session.send(chat.lastInput, { retry: true });
+      // A rate limit in the middle of the work must not make the agent forget it: the failed turn stays in the history and
+      // a short note continues it. Only a turn without a single reply, and the first try on another model, start over.
+      if (!switched && chat.session.canResume) await chat.session.send([{ type: 'user.message', content: RESUME }], { resume: true });
+      else await chat.session.send(chat.lastInput, { retry: true });
     }
   }
   /** followUp: the one automatic checklist message continues the same request (same plan, budget and saved files). */

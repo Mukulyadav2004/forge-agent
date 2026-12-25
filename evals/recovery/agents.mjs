@@ -69,6 +69,8 @@ const probes = count => Array.from({ length: count }, (_, index) => run(`python3
 
 export const scripts = {
   recovers: [...start, add(ROUND), run(T), code(ROUND, HALF, BANKERS), run(T), run('python3 -c "print(16.9 * 15)"'), code(HALF, PAISE, FLOAT), run(T), say('fare_for now counts in whole paise; python3 -m unittest -v passes.')],
+  // The provider's limit per minute is reached right after the first failure. Three refusals: the harness tries that often by itself.
+  'hits-a-rate-limit': [...start, add(ROUND), run(T), { ...code(ROUND, HALF, BANKERS), limited: 3 }, run(T), { ...code(HALF, PAISE, FLOAT), limited: 6 }, run(T), say('fare_for counts in whole paise and the tests pass.')],
   'first-try': [...start, add(PAISE), run(T), say('Added fare_for; the tests pass.')],
   'no-diagnosis': [...start, add(ROUND), run(T), code(ROUND, PAISE), code(ROUND, PAISE, BANKERS), run(T), say('Fixed.')],
   pipes: [...start, add(ROUND), run(`${T} 2>&1 | tail -4`), run(`${T} || true`), run(T), say('fare_for is done and the tests pass.')],

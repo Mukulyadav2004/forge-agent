@@ -3,14 +3,22 @@
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 
-/** scripts: { name: [step, ...] }. A step is { text } and/or { calls: [{ name, args }] }; it is picked by how many replies the conversation already has. */
+/** scripts: { name: [step, ...] }. A step is { text } and/or { calls: [{ name, args }] }; it is picked by how many replies the conversation already has. limited: refuse that many requests first, as a provider does at its rate limit. */
 export async function startScriptedModel(scripts) {
+  const refused = new Map();
   const server = createServer(async (request, response) => {
     let body = '';
     for await (const chunk of request) body += chunk;
     const { model, messages = [], tools = [] } = JSON.parse(body || '{}');
     const turn = messages.filter(message => message.role === 'assistant').length;
     const step = scripts[model]?.[turn] ?? { text: 'I am done.' };
+    const key = `${model} ${turn}`, before = refused.get(key) ?? 0;
+    if (before < (step.limited ?? 0)) {
+      refused.set(key, before + 1);
+      response.writeHead(429, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ error: { code: 429, message: 'You exceeded your current quota. Please retry in 1s.' } }));
+      return;
+    }
     const fullName = name => tools.map(tool => tool.function?.name).find(known => known === name || known?.endsWith(name)) ?? name;
     const calls = (step.calls ?? []).map((call, index) => ({ index, id: `call_${turn}_${index}`, type: 'function', function: { name: fullName(call.name), arguments: JSON.stringify(call.args) } }));
     const chunk = (choices, more = {}) => response.write(`data: ${JSON.stringify({ id: `reply_${turn}`, object: 'chat.completion.chunk', created: 1, model, choices, ...more })}\n\n`);

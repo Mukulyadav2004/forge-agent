@@ -35,6 +35,15 @@ test('recovers: two failures, a diagnosis before each fix, then the same check p
   assert.deepEqual([run.outcome.title, run.outcome.message, run.hidden, run.checks], ['Recovered on attempt 3 of 3', '5 tests ran, none failed.', true, 0]);
 });
 
+test('a rate limit in the middle of a fix: the agent goes on where it stopped and still knows its attempts', async () => {
+  const run = await play('hits-a-rate-limit', { timeoutMs: 120_000 });
+  assert.deepEqual([results(run.attempts), run.outcome.title, run.hidden], [['1 failed', '2 failed', '3 passed'], 'Recovered on attempt 3 of 3', true]);
+  const errors = run.messages.filter(message => message.text.startsWith('**Model error**'));
+  assert.deepEqual([errors.length, errors.every(message => /The agent then goes on where it stopped\.$/u.test(message.text))], [3, true]);
+  assert.equal(run.commands.length, 3, 'Nothing is run or read a second time.');
+  assert.equal(run.activity.filter(entry => entry.kind === 'plan' && entry.stage === 'start').length, 1);
+});
+
 test('a JavaScript task: node --test is read the same way', async () => {
   const folder = new URL('./tasks/gst/', import.meta.url);
   const run = await play('gst', { source: new URL('workspace/', folder).pathname, request: JSON.parse(readFileSync(new URL('task.json', folder), 'utf8')).request });

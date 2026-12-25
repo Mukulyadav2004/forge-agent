@@ -67,15 +67,21 @@ export class ForgeSession {
     }
   }
   private lastGoodTurnId: string | undefined;
+  /** The latest turn of the current request in which the model replied: its history holds work worth keeping. */
+  private workedTurnId: string | undefined;
   get id(): string | undefined { return this.sessionId; }
   get model(): string { return this.options.model; }
   get awaitingApproval(): boolean { return this.paused; }
-  /** retry: branch from the last successful turn so a failed attempt is not part of the history. */
-  async send(input: TrueForgeApi.CreateTurnSessionsStreamRequest['input'], options: { retry?: boolean } = {}): Promise<void> {
+  /** The model failed in the middle of a turn, after replies and tool calls that are still in the session. */
+  get canResume(): boolean { return this.workedTurnId !== undefined; }
+  /** retry: repeat a request whose turn failed, without that turn. resume: go on after the failed turn, so the model still knows what it read, changed and tested. */
+  async send(input: TrueForgeApi.CreateTurnSessionsStreamRequest['input'], options: { retry?: boolean; resume?: boolean } = {}): Promise<void> {
     if (this.paused) throw new Error('Approve, deny or cancel the pending tool request before sending another message.');
+    const previous = options.resume ? this.workedTurnId : options.retry ? this.lastGoodTurnId ?? 'none' : undefined;
+    if (!options.resume) this.workedTurnId = undefined;
     this.turnId = undefined; this.lastEventId = undefined;
     this.trace.begin();
-    try { await this.sendTurn(input, options.retry ? this.lastGoodTurnId ?? 'none' : undefined); }
+    try { await this.sendTurn(input, previous); }
     catch (error) { this.trace.fail(); throw error; }
     finally { if (!this.paused) this.trace.finish(); }
   }
@@ -147,6 +153,7 @@ export class ForgeSession {
   private async readStream(stream: AsyncIterable<TrueForgeApi.TurnStreamingEvent>): Promise<void> {
     for await (const event of stream) {
       if (event.type === 'turn.created') this.turnId = event.turnId;
+      if (event.type === 'model.message' && event.threadId === 'main') this.workedTurnId = this.turnId;
       if (event.type === 'turn.done' && event.state.status === 'done') this.lastGoodTurnId = this.turnId;
       this.lastEventId = event.id;
       this.paused = event.type === 'turn.update' && event.state.status === 'paused';

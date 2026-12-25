@@ -173,6 +173,37 @@ test('a failed turn can switch the session model with the full spec and retry wi
   } finally { server.close(); }
 });
 
+test('a turn that breaks off after a reply is continued, one without a reply is repeated', async () => {
+  const requests = [], turns = [{ reply: true, status: 'error' }, { reply: false, status: 'error' }, { reply: true, status: 'done' }, { reply: false, status: 'error' }, { reply: true, status: 'done' }];
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    if (req.url === '/api/v1/sessions') { res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ data: { id: 's1' } })); return; }
+    requests.push(JSON.parse(Buffer.concat(chunks).toString()));
+    const { reply, status } = turns[requests.length - 1], created_at = new Date().toISOString();
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    for (const event of [{ type: 'turn.created', id: 'c', created_at, thread_id: null, turn_id: `t${requests.length}`, previous_turn_id: null, state: { status: 'running' } },
+      ...(reply ? [{ type: 'model.message', id: 'm', created_at, thread_id: 'main', content: 'I read the file.', tool_calls: null, usage: null }] : []),
+      { type: 'turn.done', id: 'd', created_at, thread_id: null, state: status === 'done' ? { status, completed_at: created_at, output: null, required_actions: [] } : { status, completed_at: created_at, message: '[Model Error] Request failed (429): quota' } }]) res.write(`data: ${JSON.stringify(event)}\n\n`);
+    res.end();
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const session = new ForgeSession({ baseUrl: `http://127.0.0.1:${server.address().port}`, model: 'test/model', connector: 'forge-editor', onEvent: () => {} });
+    const say = (content, options) => session.send([{ type: 'user.message', content }], options);
+    await say('fix it');
+    assert.equal(session.canResume, true);
+    await say('go on', { resume: true });
+    assert.deepEqual([requests[1].previous_turn_id, session.canResume], ['t1', true]);
+    await say('go on', { resume: true });
+    assert.equal(requests[2].previous_turn_id, 't1', 'The turn without a reply in between is left out.');
+    await say('next request');
+    assert.deepEqual([requests[3].previous_turn_id, session.canResume], [undefined, false], 'A new request has nothing of its own to go on from yet.');
+    await say('next request', { retry: true });
+    assert.equal(requests[4].previous_turn_id, 't3');
+  } finally { server.close(); }
+});
+
 test('SDK session, stream, approval resume, cancellation and error handling', async () => {
   const requests = [];
   let reject = false;
