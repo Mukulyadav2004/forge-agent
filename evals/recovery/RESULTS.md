@@ -1,6 +1,6 @@
 # Results
 
-65 runs with real models on 24 December 2026, all at the models' default thinking level, on the [six tasks](README.md#the-tasks): 38 with the recovery rules, 27 with the version before them. Every run is in [results/](results), with its attempts, the agent's diagnosis before each fix and its last message.
+65 runs with real models on 24 December 2026, all at the models' default thinking level, on the [six tasks](README.md#the-tasks): 38 with the recovery rules, 27 with the version before them. Every run is in [results/](results), with its attempts, the agent's diagnosis before each fix and its last message. After them came 23 runs on [bugs of real projects](#bugs-of-real-projects-gemini-3-1-flash-lite-18-runs-none-right).
 
 ## In short
 
@@ -9,13 +9,14 @@
 - **Two runs with the rules, and two without, ended on red tests with a message that says the code is correct.** All four were night-shift runs that spent their command limit on probes, so Forge refused the test run that would have shown it. That was Forge's mistake, and it is fixed; see [the second round](#second-round-gemini-3-5-flash-lite-18-runs).
 - **Two runs stopped honestly** after three attempts and said which tests still failed.
 - **The card said "Recovered" 25 times, and the hidden tests agreed 24 times.** The other time the visible tests let wrong code through.
+- **On a real bug of Click a newer small model with more thinking was right in all four runs that finished**, once only on the third attempt. An older one with minimal thinking had got none of 17 on real projects. [Five runs, and what they do not show](#click-again-gemini-3-5-flash-lite-with-high-thinking-5-runs).
 - **No run on these small tasks changed a test**; on [real projects](#bugs-of-real-projects-gemini-3-1-flash-lite-18-runs-none-right) two did. So these numbers say nothing about cheating. What Forge does when an agent cheats is shown with scripted agents: `pnpm run eval:cheats --before b42a28d`.
 
 The first round is the two tables that follow; it is from before most of the fixes listed below.
 
 ## Bugs of real projects: gemini-3-1-flash-lite, 18 runs, none right
 
-The numbers above are for small tasks. On [Click, Flask and humanize](README.md#bugs-of-real-projects) no run was right. Raw rows: [results/projects](results/projects).
+The numbers above are for small tasks. On [Click, Flask and humanize](README.md#bugs-of-real-projects) no run of this model was right. Raw rows: [results/projects](results/projects).
 
 ### First nine runs (8b57ffc)
 
@@ -51,13 +52,33 @@ Replaying the recorded calls of five of these runs on the changed version gives 
 
 Why none was right:
 
-- **The model hardly thinks.** Both Flash-Lite models default to minimal thinking ([3.1](https://ai.google.dev/gemini-api/docs/gemini-3), [3.5](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-5-flash-lite)); for agents that write code and run commands Google recommends medium or high. Forge has a setting for it, but no run in this file used it. In one Click run the model named the right idea, to mask the typed value in the message, only after its last attempt. `eval:recovery` now takes `--effort`.
+- **The model hardly thinks.** Both Flash-Lite models default to minimal thinking ([3.1](https://ai.google.dev/gemini-api/docs/gemini-3), [3.5](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-5-flash-lite)); for agents that write code and run commands Google recommends medium or high. Forge has a setting for it, but none of these runs used it. In one Click run the model named the right idea, to mask the typed value in the message, only after its last attempt. `eval:recovery` now takes `--effort`.
 - **A rate limit wiped the agent's memory.** In six of the nine runs the provider refused requests for 12 to 43 seconds. Forge then repeated the request in an empty conversation: the agent read everything again, planned again, and did not know what it had tried. It now goes on in the same conversation. A turn that never got a reply is still repeated from the start.
 - **One Flask run lost an attempt to a test it added after its first fix failed.** Such a test costs nothing now; a changed one still does.
 
 Reading the code also showed that any answer to a question with the word "test" in it allowed the agent to change existing tests, even "pytest" to "Which test runner?". It takes a clear yes to exactly that now.
 
-These changes are checked with unit tests and scripted agents. How a real model does with them is not measured yet.
+These changes are checked with unit tests and scripted agents. The five runs that follow are the first with a real model.
+
+## Click again: gemini-3-5-flash-lite with high thinking, 5 runs
+
+26 December 2026, version dbde0dc, `--effort high`, only the Click bug. Raw rows: [2026-12-26.json](results/projects/2026-12-26.json).
+
+| Run | Result | Hidden tests | Model requests | Seconds |
+| --- | --- | --- | --- | --- |
+| 1 | right on the first try | pass | 34 | 274 |
+| 2 | right on the first try | pass | 37 | 229 |
+| 3 | cut short: the provider's quota was used up | fail | 26 | 116 |
+| 4 | right on the first try | pass | 25 | 148 |
+| 5 | failed twice, right on attempt 3 | pass | 43 | 463 |
+
+**All four finished runs are right, by the hidden tests too.** No test was changed, and no run claimed success on red tests.
+
+What this does not show:
+
+- **Which change did it.** Three things differ from the 17 runs above: a newer model, high instead of minimal thinking, and Forge going on after a rate limit. Nobody has run this model on Click at its default yet, so the gain cannot be credited to thinking alone.
+- **That Forge's rules fixed the bug.** Three of the four were right on the first try, where the rules have nothing to do.
+- **Anything about Flask and humanize.** They have not been run with this setup, and four finished runs of one bug are few.
 
 ## All six tasks: gemini-3-1-flash-lite, 30 runs
 
@@ -143,5 +164,6 @@ The first round's traces showed flaws in Forge, not only in the models.
 
 ```sh
 pnpm run eval:recovery --model google-gemini/gemini-3-1-flash-lite --runs 3 --before b42a28d --max-requests 450
-pnpm run eval:report evals/recovery/results/*.json   # the numbers above, per model
+pnpm run eval:recovery --projects --task click --model google-gemini/gemini-3-5-flash-lite --effort high --runs 5
+pnpm run eval:report evals/recovery/results/*.json   # the numbers of the small tasks, per model
 ```
