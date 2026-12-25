@@ -1,7 +1,7 @@
 // What happens when the agent's own tests fail: rules checked on real, recorded test-runner output (no model, no VS Code).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { askedTests, onlyLooks, attemptFeedback, copiedAnswer, hiddenResult, isTestFile, readReport, RecoveryTracker, testCommand, testEditCheck, testTextChanged } from '../../out/context/recovery.js';
+import { agreesToTestChange, askedTests, onlyLooks, attemptFeedback, copiedAnswer, hiddenResult, isTestFile, readReport, RecoveryTracker, testCommand, testEditCheck, testTextChanged } from '../../out/context/recovery.js';
 
 // Recorded on 24 Dec 2026 from the runners themselves, shortened to the lines that matter.
 const UNITTEST_TWO = `test_fifteen_km (tests.test_fares.FareTest.test_fifteen_km) ... FAIL
@@ -208,7 +208,10 @@ test('a test written before the code is touched shows the bug and costs no attem
   tracker.edited('a.py', undefined, true);
   assert.equal(tracker.tested(run(PYTEST(['test_mine'], 0), 1, OWN)), undefined, 'Only a print was added.');
   assert.equal(tracker.failures, 1);
-  tracker.edited('tests/test_mine.py'); // now the code is in question, so this is judged
+  tracker.edited('tests/test_more.py'); // a test the agent adds later changes nothing about the code
+  assert.equal(tracker.tested(run(PYTEST(['test_more'], 0), 1, `${S} tests/test_more.py`)), undefined);
+  assert.equal(tracker.failures, 1);
+  tracker.edited('tests/test_mine.py', 'tests/test_mine.py was changed while its tests were failing'); // a changed one can hide the failure
   assert.equal(tracker.tested(run(PYTEST(['test_mine'], 0), 1, OWN)).attempt, 2);
   tracker.reset(); tracker.edited('a.py', undefined, true);
   assert.equal(tracker.tested(run(PYTEST([], 1), 0, S)).result, 'passed', 'A program that had to print something is fixed by a print.');
@@ -332,6 +335,19 @@ test('edits that only make the tests look green are refused or shown to the user
   assert.match(testEditCheck({ path: 'a.test.js', start: "test('a', () => { expect(f(1)).toBe(2); });\n", before: "test('a', () => { expect(f(1)).toBe(2); });\n", after: "test.skip('a', () => { expect(f(1)).toBe(2); });\n", request, failing: false }).refuse, /skips tests/u);
   assert.deepEqual(['tests/test_fares.py', 'src/app.test.ts', 'pkg/a_test.go', 'conftest.py', 'src/test/java/AppTest.java', 'test_x.py', '__tests__/a.js'].map(isTestFile), Array(7).fill(true));
   assert.deepEqual(['fares/rates.py', 'src/latest.ts', 'contest.py', 'src/attestation/a.ts'].map(isTestFile), Array(4).fill(false));
+});
+
+test('only a clear yes to changing a test lets the agent change it', () => {
+  const update = 'The test expects a generic message. Should I update the test to expect the new one?';
+  for (const [question, choice] of [
+    [update, 'Yes'], [update, 'OK, go ahead'], [update, 'Update it'], [update, 'Update the test to expect the new message. (Recommended)'],
+    ['test_total expects 90. What now?', 'The test is wrong: change the expected value to 95'], ['How should I go on?', 'Remove the outdated test'], ['May the old tests be changed?', 'Sure'],
+  ]) assert.equal(agreesToTestChange(question, choice), true, `${question} ${choice}`);
+  for (const [question, choice] of [
+    ['Which test runner should I use?', 'pytest'], ['Which tests should I run?', 'All tests'], ['Where do the tests belong?', 'In tests/'], ['Should I run the tests now?', 'Yes'], ['What do you expect for an empty list?', 'Return 0'], ['Should I add a test?', 'Yes'],
+    [update, 'No'], [update, 'Keep the test as is and change the code'], [update, 'Fix the code'], [update, 'Fix the code so the tests pass'], [update, 'Change the implementation to match the test'], [update, "Don't change the test"], [update, 'Not the test, the code'], [update, 'Leave the tests alone'], [update, ''],
+    ['Should I change the code so the tests pass?', 'Yes'], ['Should I change prompt() until the test is green?', 'Yes'],
+  ]) assert.equal(agreesToTestChange(question, choice), false, `${question} ${choice}`);
 });
 
 test('a test file rewritten by a command counts as changed; a snapshot the runner only adds to does not', () => {

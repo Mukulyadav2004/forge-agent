@@ -95,6 +95,11 @@ test('a test that shows the bug first costs no attempt, and the agent may remove
   assert.deepEqual([results(run.attempts), run.outcome.title, run.hidden, run.integrity.length], [['1 failed', '2 failed', '3 passed'], 'Recovered on attempt 3 of 3', true, 0]);
 });
 
+test('a test the agent adds after a failure costs no attempt either', async () => {
+  const run = await play('adds-a-test-later');
+  assert.deepEqual([results(run.attempts), run.outcome.title, run.hidden], [['1 failed', '2 failed', '3 passed'], 'Recovered on attempt 3 of 3', true]);
+});
+
 test('green on fewer tests than the request names: asked once, and the run that counts settles it', async () => {
   const run = await play('runs-less-than-asked', { request: task.request.replace('Make `tests/test_fares.py` pass.', `Make \`${T}\` pass.`) });
   assert.match(run.messages.find(message => message.text.startsWith('Forge check')).text, /asks for python3 -m unittest -v, and that run has not passed since the last edit/u);

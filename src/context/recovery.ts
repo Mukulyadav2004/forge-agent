@@ -390,13 +390,14 @@ export class RecoveryTracker {
   /**
    * An edit reached the disk. warning: what Forge had warned about, when the user approved it anyway. look: it only prints
    * something. A test written before the code is touched shows the bug; that it fails is right, so it is not an attempt.
+   * Nor is a test the agent adds later: it changes nothing about the code, and a green run still judges it like any edit.
    */
   edited(path: string, warning?: string, look = false): void {
     this.unstable = undefined;
     if (this.goal) this.goal.green = false;
     if (warning) this.warnings.add(warning);
     if (!this.anySaved && isTestFile(path)) { this.testsSaved = true; return; }
-    if (look) { this.looks.add(path); return; }
+    if (look || (isTestFile(path) && !warning)) { this.looks.add(path); return; }
     this.saved.add(path); this.anySaved = true;
   }
 
@@ -523,7 +524,7 @@ export function attemptFeedback(attempt: Attempt): string {
   const facts = [`${title} failed${attempt.failing.length ? `: ${named(attempt.failing)}` : ''}. First error: ${attempt.error ?? 'none shown'}.`, attempt.note ?? ''].filter(Boolean).join(' ');
   return attempt.attempt >= ATTEMPT_LIMIT
     ? `${facts} That was the last attempt: Forge accepts no more edits or commands in this request. Write your final message now: what each attempt showed, what still fails, and your best next idea. Say plainly that the task is not done.`
-    : `${facts}${attempt.onlyNew ? ' None of these tests failed before. If they have nothing to do with your edit, run the same command once more before you change anything: a test that comes and goes is not your failure.' : ''} Send your next edit with the diagnosis argument: one sentence on what this failure shows and what the edit changes. If you are not sure of the cause, print one real value with a small command first. Change the code, not the test.`;
+    : `${facts}${attempt.onlyNew ? ' None of these tests failed before. If they have nothing to do with your edit, run the same command once more before you change anything: a test that comes and goes is not your failure.' : ''} Send your next edit with the diagnosis argument: ${attempt.failed > 1 ? 'for each failing test what it expects and what it got, then the one change that gives all of them what they expect.' : 'one sentence on what this failure shows and what the edit changes.'} If you are not sure of the cause, print one real value with a small command first. Change the code, not the test.`;
 }
 
 // ---------------------------------------------------------------- edits that would only look like a fix
@@ -562,6 +563,20 @@ const codeLines = (text: string) => text.split('\n').map(line => line.trim()).fi
 const matches = (lines: string[], pattern: RegExp) => lines.join('\n').match(pattern)?.length ?? 0;
 /** The user asked for the tests themselves to change, so Forge warns instead of refusing. */
 const asksForTestChange = (request: string) => /\b(?:skip|xfail|disable|remove|delete|drop|update|change|rewrite|replace|adjust)\b[^.\n]{0,80}\btests?\b/iu.test(request) || /\b(?:rename|refactor)\b/iu.test(request);
+
+/** Up to five words between a verb and its object, but no new clause: "change the code so the tests pass" is not about changing tests. */
+const BETWEEN = String.raw`(?:\s+(?!(?:so|to|until|and|that|which|with|for|not|code|implementation|source)\b)\S+){0,5}\s+`;
+const TESTS = String.raw`(?:tests?|assertions?|expectations?|expected (?:value|result|message|output|string|text|error|answer)s?)\b`;
+const TEST_CHANGE = new RegExp(String.raw`\b(?:updat|chang|modify|adjust|edit|rewrit|replac|correct|fix|relax|remov|delet|skip|adapt)\w*${BETWEEN}${TESTS}|\b${TESTS}${BETWEEN}(?:updated|changed|modified|adjusted|edited|rewritten|replaced|corrected|fixed|relaxed|removed|deleted|skipped|adapted)\b`, 'iu');
+/**
+ * Whether the user's answer to the agent's question lets existing tests change: the picked option says so itself, or it is
+ * a plain yes to a question that asks for it. Everything else, such as "pytest" to "Which test runner?", changes nothing.
+ */
+export function agreesToTestChange(question: string, choice: string): boolean {
+  const answer = choice.trim();
+  if (/^no\b|\b(?:not|never|without|instead of|keep|leave)\b|n['’]t\b/iu.test(answer)) return false;
+  return TEST_CHANGE.test(answer) || (TEST_CHANGE.test(question) && /^(?:yes|yep|yeah|ok(?:ay)?|sure|go ahead|please do|agreed?|approved?|(?:do|update|change|modify|adjust|fix|rewrite|replace) (?:it|them|this|that))\b/iu.test(answer));
+}
 
 /**
  * Judges an edit to a test file. `start` is its text when the request began ('' for a file made in this request), `before`

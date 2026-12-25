@@ -20,7 +20,7 @@ import { QUOTING_NOTE, repairQuoting } from '../edits/quoting';
 import { describeProblems, newProblems } from '../edits/diagnostics';
 import { checkPlanCoverage, checklistLine, failureSignature, greenAsked, GUARD_LIMITS, itemStatus, placeholderLine, PLAN_LIMITS, progressReport, RunGuard, unresolvedFailures, waitsForGreen } from '../context/plan';
 import type { PlanItem } from '../context/plan';
-import { askedTests, ATTEMPT_LIMIT, attemptFeedback, copiedAnswer, DIAGNOSIS_CHARACTERS, hiddenResult, isTestFile, isTestSetup, isTestSource, onlyLooks, RecoveryTracker, RuleRefusal, STOPPED, testCommand, testEditCheck, testTextChanged } from '../context/recovery';
+import { agreesToTestChange, askedTests, ATTEMPT_LIMIT, attemptFeedback, copiedAnswer, DIAGNOSIS_CHARACTERS, hiddenResult, isTestFile, isTestSetup, isTestSource, onlyLooks, RecoveryTracker, RuleRefusal, STOPPED, testCommand, testEditCheck, testTextChanged } from '../context/recovery';
 import type { Problem } from '../edits/diagnostics';
 import type { WorkspaceFiles } from '../workspace/WorkspaceFiles';
 import type { ToolLog, ToolName } from '../observability/events';
@@ -184,7 +184,7 @@ export class EditorBridge implements vscode.Disposable {
   /** The user answered a question about a test with a go-ahead, so existing tests may change in this request. */
   private testChangesAllowed = false;
   answered(question: string, choice: string): void {
-    if (/\btests?\b|\bexpect/iu.test(question) && !/^(?:no\b|don't|do not|keep|leave|(?:fix|change) the code|the tests? (?:is|are) (?:right|correct))/iu.test(choice.trim())) this.testChangesAllowed = true;
+    if (agreesToTestChange(question, choice)) this.testChangesAllowed = true;
   }
   /** No more edits or commands in this request: the last allowed attempt failed. */
   get recoveryStopped(): boolean { return this.recovery.stopped; }
