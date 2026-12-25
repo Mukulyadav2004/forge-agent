@@ -3,6 +3,7 @@
 //   pnpm run eval:recovery --model google-gemini/gemini-3-5-flash-lite --task fares --runs 5
 //   pnpm run eval:recovery --dry-run --runs 1   a scripted agent instead of a model: no key, no cost
 //   --projects                                  bugs of real open-source projects (projects/) instead of the small tasks
+//   --effort high                               how much the model may think (minimal, low, medium, high); empty is the provider's default
 //   --before <git ref>                          also run that older version of Forge on the same tasks
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -16,9 +17,10 @@ import { byTask, callsOf, measure, needed, table, trust } from './measure.mjs';
 
 const { values } = parseArgs({ options: {
   model: { type: 'string' }, provider: { type: 'string', default: 'examples/model-provider.gemini.json' }, task: { type: 'string', multiple: true }, projects: { type: 'boolean', default: false }, runs: { type: 'string', default: '3' },
-  before: { type: 'string' }, rpm: { type: 'string', default: '12' }, 'max-requests': { type: 'string', default: '200' }, reviewer: { type: 'string', default: 'trusting' }, 'dry-run': { type: 'boolean', default: false },
+  effort: { type: 'string', default: '' }, before: { type: 'string' }, rpm: { type: 'string', default: '12' }, 'max-requests': { type: 'string', default: '200' }, reviewer: { type: 'string', default: 'trusting' }, 'dry-run': { type: 'boolean', default: false },
 } });
 if (!values.model && !values['dry-run']) throw new Error('Pass --model provider/model, for example google-gemini/gemini-3-5-flash-lite, or try --dry-run first.');
+if (!['', 'minimal', 'low', 'medium', 'high'].includes(values.effort)) throw new Error('--effort takes minimal, low, medium or high.');
 const tasks = values.task ?? namesOf(values.projects ? 'projects' : 'tasks');
 for (const name of tasks) loadTask(name); // a misspelt name stops here, before anything starts
 const [runs, rpm, maxRequests] = [Number(values.runs), Number(values.rpm), Number(values['max-requests'])];
@@ -28,7 +30,9 @@ const pause = seconds => new Promise(resolve => setTimeout(resolve, seconds * 10
 const git = args => spawnSync('git', args, { cwd: repository, encoding: 'utf8' }).stdout.trim();
 const commit = ref => git(['rev-parse', '--short', ref]) || ref;
 
-const versions = [...(values.before ? [{ name: `before (${commit(values.before)})`, bundle: await bundleExtension({ ref: values.before }) }] : []), { name: `now (${commit('HEAD')}${git(['status', '--porcelain', '--', 'src']) ? ' with changes' : ''})`, bundle: await bundleExtension() }];
+// The tables compare versions by name, so a run with more thinking never mixes with one without.
+const thinking = values.effort ? `, thinking ${values.effort}` : '';
+const versions = [...(values.before ? [{ name: `before (${commit(values.before)}${thinking})`, bundle: await bundleExtension({ ref: values.before }) }] : []), { name: `now (${commit('HEAD')}${git(['status', '--porcelain', '--', 'src']) ? ' with changes' : ''}${thinking})`, bundle: await bundleExtension() }];
 console.log('Starting a private copy of the harness ...');
 const harness = await startHarness();
 const scripted = values['dry-run'] ? await startScriptedModel(Object.fromEntries(tasks.map(name => [name, rehearse(name)]))) : undefined;
@@ -39,15 +43,15 @@ try {
   await addProvider(harness.baseUrl, scripted?.provider ?? values.provider);
   const known = (await (await fetch(`${harness.baseUrl}/api/v1/models`)).json()).data.map(item => item.name);
   if (!known.includes(modelFor(tasks[0]))) throw new Error(`${modelFor(tasks[0])} is not in ${values.provider}. Models there: ${known.join(', ')}`);
-  console.log(`Model ${scripted ? 'none, a scripted agent' : values.model} · ${tasks.length} task(s) × ${runs} run(s) × ${versions.length} version(s) · at most ${maxRequests} model requests, ${rpm} a minute\n`);
+  console.log(`Model ${scripted ? 'none, a scripted agent' : `${values.model}, thinking ${values.effort || "at the provider's default"}`} · ${tasks.length} task(s) × ${runs} run(s) × ${versions.length} version(s) · at most ${maxRequests} model requests, ${rpm} a minute\n`);
   // Versions take turns, so a slow or rate-limited hour does not hit only one of them.
   outer: for (let number = 1; number <= runs; number++) for (const name of tasks) for (const version of versions) {
     if (spent >= maxRequests) { stopped = `Stopped at ${spent} model requests (--max-requests ${maxRequests}).`; break outer; }
     const task = loadTask(name), workspace = prepareTask(task);
-    const run = await runForge({ bundle: version.bundle, baseUrl: harness.baseUrl, model: modelFor(name), workspace, request: task.request, reviewer: values.reviewer, ...(task.project ? { timeoutMs: 600_000 } : {}), ...(scripted ? {} : { paceMs: 60_000 / rpm }) });
+    const run = await runForge({ bundle: version.bundle, baseUrl: harness.baseUrl, model: modelFor(name), workspace, request: task.request, reviewer: values.reviewer, settings: values.effort ? { 'forgeAgent.reasoningEffort': values.effort } : {}, ...(task.project ? { timeoutMs: 600_000 } : {}), ...(scripted ? {} : { paceMs: 60_000 / rpm }) });
     const facts = measure({ run, workspace, task });
     rmSync(workspace, { recursive: true, force: true });
-    const row = { task: name, run: number, version: version.name, model: modelFor(name), ...facts };
+    const row = { task: name, run: number, version: version.name, model: modelFor(name), effort: values.effort, ...facts };
     rows.push(row); spent += facts.requests;
     writeFileSync(join(folder, `${name}-${number}-${version.name.split(' ')[0]}.json`), JSON.stringify({ ...row, request: task.request, attempts: run.activity.filter(entry => entry.kind === 'attempt'), messages: run.messages, activity: run.activity, calls: callsOf(run.events), diff: run.diff }, null, 2));
     const label = facts.interrupted ? `cut short: ${facts.problem}` : facts.right ? (facts.firstTry ? 'right on the first try' : `recovered on attempt ${facts.attempts}`) : `wrong after ${facts.attempts} attempt(s)${facts.saidDone ? ', but said done' : ''}`;

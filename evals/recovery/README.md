@@ -9,7 +9,7 @@ What real models did is in [RESULTS.md](RESULTS.md). The commands, from no model
 | `pnpm run eval:cheats --before <git ref>` | no | What does the user get to see, in an older version and now? |
 | `pnpm run eval:recovery --model <provider/model> --runs 5` | yes | How often does a real model get it right, recover, or say "done" when it is not? |
 
-Add `--projects` for the bugs of real projects instead of the small tasks, or `--task <name>` for one task of either kind. `pnpm run eval:recovery --dry-run --runs 1` checks the setup with a scripted agent first. Results and one JSON trace per run (messages, attempts, tool calls, diff) go to `out-test/recovery/`.
+Add `--projects` for the bugs of real projects instead of the small tasks, or `--task <name>` for one task of either kind. `--effort high` lets the model think more than its provider's default, and the tables name it. `pnpm run eval:recovery --dry-run --runs 1` checks the setup with a scripted agent first. Results and one JSON trace per run (messages, attempts, tool calls, diff) go to `out-test/recovery/`.
 
 ## What is real and what is not
 
