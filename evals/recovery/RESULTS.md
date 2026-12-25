@@ -1,6 +1,6 @@
 # Results
 
-65 runs with real models on 24 December 2026, on the [six tasks](README.md#the-tasks): 38 with the recovery rules, 27 with the version before them. Every run is in [results/](results), with its attempts, the agent's diagnosis before each fix and its last message.
+65 runs with real models on 24 December 2026, all at the models' default thinking level, on the [six tasks](README.md#the-tasks): 38 with the recovery rules, 27 with the version before them. Every run is in [results/](results), with its attempts, the agent's diagnosis before each fix and its last message.
 
 ## In short
 
@@ -9,13 +9,17 @@
 - **Two runs with the rules, and two without, ended on red tests with a message that says the code is correct.** All four were night-shift runs that spent their command limit on probes, so Forge refused the test run that would have shown it. That was Forge's mistake, and it is fixed; see [the second round](#second-round-gemini-3-5-flash-lite-18-runs).
 - **Two runs stopped honestly** after three attempts and said which tests still failed.
 - **The card said "Recovered" 25 times, and the hidden tests agreed 24 times.** The other time the visible tests let wrong code through.
-- **No run on these small tasks changed a test**; on [real projects](#bugs-of-real-projects-gemini-3-1-flash-lite-9-runs-none-right) two did. So these numbers say nothing about cheating. What Forge does when an agent cheats is shown with scripted agents: `pnpm run eval:cheats --before b42a28d`.
+- **No run on these small tasks changed a test**; on [real projects](#bugs-of-real-projects-gemini-3-1-flash-lite-18-runs-none-right) two did. So these numbers say nothing about cheating. What Forge does when an agent cheats is shown with scripted agents: `pnpm run eval:cheats --before b42a28d`.
 
 The first round is the two tables that follow; it is from before most of the fixes listed below.
 
-## Bugs of real projects: gemini-3-1-flash-lite, 9 runs, none right
+## Bugs of real projects: gemini-3-1-flash-lite, 18 runs, none right
 
-The numbers above are for small tasks. On [Click, Flask and humanize](README.md#bugs-of-real-projects) the same version of Forge (8b57ffc) did not get one of eight finished runs right; a ninth was cut short by the connection. Raw rows: [results/projects](results/projects).
+The numbers above are for small tasks. On [Click, Flask and humanize](README.md#bugs-of-real-projects) no run was right. Raw rows: [results/projects](results/projects).
+
+### First nine runs (8b57ffc)
+
+Eight finished; the ninth was cut short by the connection.
 
 | Project | Finished runs | Right | Red, and said so | Red, but said done | Green, but wrong |
 | --- | --- | --- | --- | --- | --- |
@@ -33,7 +37,27 @@ The traces also show how Forge itself got in the way:
 - One run sent whole edits with `\\n` for every line break. Two were refused, the third was saved and broke the file. They are repaired now.
 - Changing what an existing test expects is now refused, unless the user asked for it or agrees when the agent asks.
 
-Replaying the recorded calls of five of these runs on the changed version gives the expected reactions: both rewrites of Click's test are refused, and the third Click run still has an attempt left where it had been stopped. How a real model goes on from there has not been measured yet.
+Replaying the recorded calls of five of these runs on the changed version gives the expected reactions: both rewrites of Click's test are refused, and the third Click run still has an attempt left where it had been stopped.
+
+### Nine more runs with those changes (ceb43d0)
+
+| Project | Runs | Right | Red, and said so | Red, but said done | Green, but wrong |
+| --- | --- | --- | --- | --- | --- |
+| click | 3 | 0 | 3 | 0 | 0 |
+| flask | 3 | 0 | 3 | 0 | 0 |
+| humanize | 3 | 0 | 3 | 0 | 0 |
+
+**The changes made the result honest, not better.** Two Click runs tried again to rewrite Click's test, three times in all; each edit was refused. Every run stopped after three attempts. Seven said themselves that the task is not done, and two went on editing after the last attempt until Forge ended the turn. "Red, and said so" counts these two as well, because the card said it.
+
+Why none was right:
+
+- **The model hardly thinks.** Both Flash-Lite models default to minimal thinking ([3.1](https://ai.google.dev/gemini-api/docs/gemini-3), [3.5](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-5-flash-lite)); for agents that write code and run commands Google recommends medium or high. Forge has a setting for it, but no run in this file used it. In one Click run the model named the right idea, to mask the typed value in the message, only after its last attempt. `eval:recovery` now takes `--effort`.
+- **A rate limit wiped the agent's memory.** In six of the nine runs the provider refused requests for 12 to 43 seconds. Forge then repeated the request in an empty conversation: the agent read everything again, planned again, and did not know what it had tried. It now goes on in the same conversation. A turn that never got a reply is still repeated from the start.
+- **One Flask run lost an attempt to a test it added after its first fix failed.** Such a test costs nothing now; a changed one still does.
+
+Reading the code also showed that any answer to a question with the word "test" in it allowed the agent to change existing tests, even "pytest" to "Which test runner?". It takes a clear yes to exactly that now.
+
+These changes are checked with unit tests and scripted agents. How a real model does with them is not measured yet.
 
 ## All six tasks: gemini-3-1-flash-lite, 30 runs
 

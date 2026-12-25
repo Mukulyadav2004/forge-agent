@@ -71,7 +71,7 @@ pnpm run agent:spec google-gemini/gemini-3-1-flash-lite
 
 ## Models, fallback and Task C
 
-- **Forge Agent: Model** is the main `provider/model`; **Forge Agent: Fallback Model** is optional. A failed turn is shown in the chat; temporary errors (429, 5xx, timeouts, connection failures) are retried after 2 s and 4 s, then the same session continues on the fallback model and your request is repeated. Errors such as an invalid key switch at once. Use a fallback on a different provider or key so it survives the same failure.
+- **Forge Agent: Model** is the main `provider/model`; **Forge Agent: Fallback Model** is optional. A failed turn is shown in the chat; temporary errors (429, 5xx, timeouts, connection failures) are retried after 2 s and 4 s, or after the wait the provider asks for. The agent then goes on where it stopped. If that does not help, the same session continues on the fallback model and your request is repeated. Errors such as an invalid key switch at once. Use a fallback on a different provider or key so it survives the same failure.
 - Task C rehearsal providers: `pnpm run trueforge:add-provider examples/model-provider.task-c-invalid-key.json` (Google endpoint with a dummy key) and `examples/model-provider.task-c-unreachable.json` (a closed local port). Set **Model** to `taskc-invalid-key/gemini-3-1-flash-lite` or `taskc-unreachable/gemini-3-1-flash-lite` and **Fallback Model** to a working model, run **Forge: New Task**, repeat Task A, then check `git status` in the project. Both keys are dummies.
 
 ## What works in this milestone
